@@ -92,6 +92,8 @@ fun AgentModelDialog(
 
     // 端点给的模型清单：拉过之后就在这里，也存进配置里
     var modelIds by remember { mutableStateOf(existing?.modelIds.orEmpty()) }
+    // 清单里各模型能不能看图（引擎的 `images` 列；端点直连的清单没有这一列）
+    var modelImages by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
     // 拉清单时用的端点与密钥：改了它们，这份清单就不作数了
     var fetchedFor by remember {
         mutableStateOf(
@@ -130,6 +132,7 @@ fun AgentModelDialog(
                 probing = false
                 result.onSuccess { listing ->
                     modelIds = listing.models.map { it.id }
+                    modelImages = listing.models.associate { it.id to it.images }
                     fetchedFor = "" to key
                     note = Note(
                         ctx.getString(R.string.agent_model_fetched, listing.models.size, listing.millis),
@@ -150,6 +153,8 @@ fun AgentModelDialog(
                 when (outcome) {
                     is AgentModelProbe.Outcome.Ok -> {
                         modelIds = outcome.value.ids
+                        // 端点直连的清单没有 images 列：已知能看图的模型先标出来，剩下的靠测识图补。
+                        modelImages = outcome.value.ids.associateWith { PiModelList.isKnownVisionModel(it) }
                         fetchedFor = url to key
                         note = Note(
                             if (outcome.value.ids.isEmpty()) {
@@ -190,10 +195,39 @@ fun AgentModelDialog(
         }
     }
 
+    /** 问端点要一次最小的带图对话：这个模型能不能真的看图（引擎管的供应商走引擎，这条用不上）。 */
+    fun testVision() {
+        if (probing) return
+        val url = baseUrl.trim()
+        val key = apiKey.trim()
+        val model = modelName.trim()
+        if (url.isEmpty() || key.isEmpty() || model.isEmpty()) {
+            note = Note(ctx.getString(R.string.agent_model_test_needs_all), true)
+            return
+        }
+        probing = true
+        note = null
+        scope.launch {
+            val outcome = withContext(Dispatchers.IO) { AgentModelProbe.testVision(url, key, model) }
+            probing = false
+            // 深测通了就是能看图：把这个模型标上，选模型时就有“支持图片”角标了。
+            if (outcome is AgentModelProbe.Outcome.Ok) {
+                modelImages = modelImages + (model to true)
+            }
+            note = when (outcome) {
+                is AgentModelProbe.Outcome.Ok ->
+                    Note(ctx.getString(R.string.agent_model_test_ok, outcome.millis), false)
+                is AgentModelProbe.Outcome.Failed ->
+                    Note(ctx.getString(whyRes(outcome.why)), true)
+            }
+        }
+    }
+
     // 挑模型的那一栏是另一个对话框：主对话框先让开
     if (picking) {
         AgentModelPickerDialog(
             models = modelIds,
+            images = modelImages,
             onPick = {
                 modelName = it
                 picking = false
@@ -228,6 +262,7 @@ fun AgentModelDialog(
                             providerId = p.id
                             baseUrl = p.baseUrl
                             modelName = p.defaultModel
+                            modelImages = emptyMap()
                             choosingProvider = false
                         }
                     }
@@ -290,6 +325,14 @@ fun AgentModelDialog(
                                     modelName.isNotBlank(),
                             ) {
                                 Text(stringResource(R.string.agent_model_test))
+                            }
+                            // 带图深测：这个模型能不能真的收一张图（路由可能不透传图片）
+                            OutlinedButton(
+                                onClick = { testVision() },
+                                enabled = !probing && baseUrl.isNotBlank() && apiKey.isNotBlank() &&
+                                    modelName.isNotBlank(),
+                            ) {
+                                Text(stringResource(R.string.agent_model_test_vision))
                             }
                         }
                     }

@@ -1,5 +1,6 @@
 package com.nx.android.agent.runtime
 
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -40,6 +41,20 @@ class AgentModelProbeTest {
             "https://ark.cn-beijing.volces.com/api/v3/chat/completions",
             AgentModelProbe.chatUrl("https://ark.cn-beijing.volces.com/api/v3"),
         )
+    }
+
+    @Test
+    fun theVisionProbeSendsAnImageUrlPart() {
+        val body = JSONObject(AgentModelProbe.visionTestBody("gemini-4-hydrogen"))
+
+        assertEquals("gemini-4-hydrogen", body.getString("model"))
+        val content = body.getJSONArray("messages").getJSONObject(0).getJSONArray("content")
+        assertEquals(2, content.length())
+        assertEquals("text", content.getJSONObject(0).getString("type"))
+        val image = content.getJSONObject(1)
+        assertEquals("image_url", image.getString("type"))
+        val url = image.getJSONObject("image_url").getString("url")
+        assertTrue(url.startsWith("data:image/png;base64,"))
     }
 
     @Test

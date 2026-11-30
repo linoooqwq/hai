@@ -1,10 +1,12 @@
 package com.nx.android.agent.ui
 
+import android.util.Log
 import com.nx.android.agent.AgentChat
 import com.nx.android.agent.AgentConversation
 import com.nx.android.agent.AgentEngineMissingException
 import com.nx.android.agent.AgentEvent
 import com.nx.android.agent.AgentFailure
+import com.nx.android.agent.AgentImageAttachment
 import com.nx.android.agent.AgentMessage
 import com.nx.android.agent.AgentModelConfig
 import com.nx.android.agent.AgentSubagent
@@ -13,8 +15,11 @@ import com.nx.android.agent.AgentTextBatch
 import com.nx.android.agent.AgentTokenUsage
 import com.nx.android.agent.needsConfirmBeforeSwitch
 import com.nx.android.data.Gamespec
+import com.nx.android.agent.env.PiCatalog
 import com.nx.android.agent.env.PiHistoryMapper
+import com.nx.android.agent.env.PiModelList
 import com.nx.android.agent.env.PiRunner
+import com.nx.android.agent.runtime.AgentModelProbe
 import com.nx.android.agent.env.PiSessionCatalog
 import com.nx.android.agent.env.SubagentStore
 import com.nx.android.agent.runtime.AgentModelProfile
@@ -54,6 +59,9 @@ data class AgentUiState(
 
     /** The words half-typed: the drawer closes and opens, the draft stays (it lives here, not in composition). */
     val draft: String = "",
+
+    /** The images picked for the next turn (MVP: at most one); cleared when the turn starts. */
+    val pendingImages: List<AgentImageAttachment> = emptyList(),
 
     /** The session dropdown's list (the engine's own sessions), and which one answers now. */
     val sessions: List<PiSessionCatalog.Entry> = emptyList(),
@@ -129,6 +137,7 @@ class AgentConversationState @Inject constructor(
     private val sessionStore: AgentSessionStore,
     private val catalog: PiSessionCatalog,
     private val piRunner: PiRunner,
+    private val modelList: PiModelList,
     private val models: AgentModelStore,
     private val subagentStore: SubagentStore,
     private val paths: AppPaths,
@@ -138,6 +147,10 @@ class AgentConversationState @Inject constructor(
     private val conversation = AgentConversation()
     private val _uiState = MutableStateFlow(AgentUiState())
     val uiState: StateFlow<AgentUiState> = _uiState.asStateFlow()
+
+    private companion object {
+        const val TAG = "nx2a-agent-state"
+    }
 
     /** markdown 的预解析缓存：条目进屏时高度一次就对，滚动不再等解析 */
     val markdownCache = AgentMarkdownCache(scope)
@@ -160,6 +173,13 @@ class AgentConversationState @Inject constructor(
     /** 主会话的累计用量：引擎那本账上的数。 */
     @Volatile private var sessionUsage = AgentTokenUsage()
     @Volatile private var draft = ""
+    @Volatile private var pendingImages: List<AgentImageAttachment> = emptyList()
+
+    /**
+     * Whether each model can see images, from the engine's own `pi --list-models` table
+     * (keyed "provider|model"). A failed lookup is not cached — the next send retries it.
+     */
+    @Volatile private var imageSupportCache: Map<String, Boolean> = emptyMap()
     @Volatile private var piRunning = false
     @Volatile private var piResult: String? = null
     @Volatile private var subagents: List<AgentSubagent> = emptyList()
@@ -251,6 +271,7 @@ class AgentConversationState @Inject constructor(
             piRunning = piRunning,
             piResult = piResult,
             draft = draft,
+            pendingImages = pendingImages,
             sessions = sessions,
             activePath = activePath,
             activeTitle = activeTitle,
@@ -345,6 +366,7 @@ class AgentConversationState @Inject constructor(
         conversation.load(emptyList())
         // 消息的 id 从头数了：旧对话排好的 AST 一条都不留（不然新回答会渲染成旧回答）
         markdownCache.clear()
+        pendingImages = emptyList()
         activePath = null
         activeTitle = ""
         subagents = emptyList()
@@ -505,6 +527,71 @@ class AgentConversationState @Inject constructor(
         publish()
     }
 
+    /**
+     * Attach an image to the next turn (MVP: one per turn — a new pick replaces the old one).
+     * The support lookup for the active model starts now, so the gate at send time usually
+     * already knows the answer.
+     */
+    fun addImage(attachment: AgentImageAttachment) {
+        pendingImages = listOf(attachment)
+        publish()
+        scope.launch { imagesSupported() }
+    }
+
+    /** Take the picked image back off the next turn. */
+    fun removeImage(id: String) {
+        pendingImages = pendingImages.filterNot { it.id == id }
+        publish()
+    }
+
+    /**
+     * Whether the active model can see images.
+     *
+     * Order matters, because the engine's catalog lags behind new models:
+     * 1. A known natively-multimodal id (e.g. `glm-5.3-flash`) counts as yes even when
+     *    `pi --list-models` still says `no` — the 1×1 probe proved it on 2026-11-30.
+     * 2. Otherwise the `images` column of `pi --list-models` decides.
+     * 3. For a custom endpoint (the engine does not manage it) whose list says no or
+     *    does not list the model at all, fall back to the same 1×1 vision probe the
+     *    model dialog's 测识图 button runs: the endpoint's answer is the ground truth.
+     * Unknown otherwise reads as no: a text-only model silently drops pictures, so the
+     * turn is blocked instead of sent.
+     */
+    private suspend fun imagesSupported(): Boolean {
+        val key = "${config.providerId}|${config.modelName}"
+        imageSupportCache[key]?.let { return it }
+        // 1. Known vision model: the catalog is stale, the probe already proved it.
+        if (PiModelList.isKnownVisionModel(config.modelName)) {
+            imageSupportCache = imageSupportCache + (key to true)
+            return true
+        }
+        // 2. The engine's own list.
+        val listed = runCatching {
+            val listing = modelList.list(config.providerId, config.apiKey).getOrThrow()
+            val bare = config.modelName.substringAfterLast('/')
+            listing.models.firstOrNull { it.id == config.modelName || it.id == bare }?.images == true
+        }
+        listed.onFailure { Log.d(TAG, "image support lookup failed: ${it.message}") }
+        if (listed.getOrDefault(false)) {
+            imageSupportCache = imageSupportCache + (key to true)
+            return true
+        }
+        // 3. Custom endpoint: ask the endpoint itself with the tiny picture.
+        if (!PiCatalog.engineManaged(config.providerId) && config.baseUrl.isNotBlank()) {
+            val probed = runCatching {
+                withContext(Dispatchers.IO) {
+                    AgentModelProbe.testVision(config.baseUrl, config.apiKey, config.modelName)
+                } is AgentModelProbe.Outcome.Ok
+            }.getOrDefault(false)
+            Log.d(TAG, "image support probe for ${config.modelName}: $probed")
+            imageSupportCache = imageSupportCache + (key to probed)
+            return probed
+        }
+        // A failed pi lookup is not cached: the next send retries it instead of blocking forever.
+        // A probed `false` above is cached: the endpoint itself said no.
+        return false
+    }
+
     /** The env agent's smoke test: one headless pi turn through the app's own proxy (ADR-009). */
     fun runPiTest() {
         if (piRunning) return
@@ -521,13 +608,38 @@ class AgentConversationState @Inject constructor(
         }
     }
 
-    /** One turn: the words land at once, the answer streams in as the events arrive. */
+    /**
+     * One turn: the words land at once, the answer streams in as the events arrive.
+     *
+     * Words alone, pictures alone, or both all send. With pictures, the gate runs first: a
+     * model that cannot see images is blocked before the words land, so a refused turn leaves
+     * no message behind — the draft and the picked image stay for the player to retry.
+     */
     fun send(text: String) {
         val words = text.trim()
-        if (words.isEmpty() || conversation.running) return
+        val images = pendingImages
+        if (conversation.running) return
+        if (words.isEmpty() && images.isEmpty()) return
+        if (images.isEmpty()) {
+            startTurn(words, emptyList())
+            return
+        }
+        turnScope.launch {
+            if (!imagesSupported()) {
+                conversation.apply(AgentEvent.Failed(AgentFailure.MODEL_NO_IMAGES))
+                publish()
+                return@launch
+            }
+            startTurn(words, images)
+        }
+    }
+
+    /** The turn itself: the words (and pictures) land, the answer streams in as events arrive. */
+    private fun startTurn(words: String, images: List<AgentImageAttachment>) {
         conversation.dismissFailure()
         draft = ""
-        conversation.say(words)
+        pendingImages = emptyList()
+        conversation.say(words, images)
         conversation.begin()
         publish()
         // 子 Agent 可能这一轮就跑起来：看着它
@@ -536,7 +648,7 @@ class AgentConversationState @Inject constructor(
             val batch = AgentTextBatch()
             val thoughts = AgentTextBatch()
             try {
-                chat.send(words).collect { event ->
+                chat.send(words, images).collect { event ->
                     when (event) {
                         is AgentEvent.TextDelta -> {
                             // the deltas wait in the buffer: the answer is re-laid ten times a

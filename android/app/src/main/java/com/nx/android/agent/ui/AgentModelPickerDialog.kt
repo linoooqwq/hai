@@ -2,6 +2,7 @@ package com.nx.android.agent.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -18,6 +19,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -34,6 +36,7 @@ import com.nx.android.R
 @Composable
 fun AgentModelPickerDialog(
     models: List<String>,
+    images: Map<String, Boolean> = emptyMap(),
     onPick: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -64,12 +67,26 @@ fun AgentModelPickerDialog(
                             onClick = { onPick(id) },
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(
-                                id,
+                            Row(
                                 Modifier.fillMaxWidth(),
-                                textAlign = TextAlign.Start,
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    id,
+                                    Modifier.weight(1f),
+                                    textAlign = TextAlign.Start,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                // 引擎说它能看图：角标写在名字边上，选模型时就看得见
+                                if (images[id] == true) {
+                                    Text(
+                                        stringResource(R.string.agent_model_supports_images),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
                         }
                     }
                     if (filtered.isEmpty()) {

@@ -5,6 +5,9 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
@@ -13,6 +16,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -39,6 +43,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -57,6 +63,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.snapshotFlow
 import com.mikepenz.markdown.m3.Markdown
 import com.mikepenz.markdown.m3.markdownColor
@@ -65,11 +72,14 @@ import com.mikepenz.markdown.model.MarkdownState
 import com.mikepenz.markdown.model.MarkdownTypography
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -85,12 +95,14 @@ import com.nx.android.core.ui.components.StatusDot
 import com.nx.android.core.ui.nav.NavKey
 import com.nx.android.core.ui.nav.OnNavKey
 import com.nx.android.agent.AgentFailure
+import com.nx.android.agent.AgentImageAttachment
 import com.nx.android.agent.AgentMessage
 import com.nx.android.agent.AgentModelConfig
 import com.nx.android.agent.AgentRole
 import com.nx.android.agent.AgentSubagent
 import com.nx.android.agent.AgentToolCard
 import com.nx.android.agent.AgentToolState
+import com.nx.android.agent.runtime.AgentImage
 
 /**
  * The assistant's chat page: a full cover like the settings and the FAQ, but portrait (the activity turns
@@ -131,6 +143,22 @@ fun AgentScreen(
     val onCopy: (AgentMessage) -> Unit = { message ->
         clipboard?.setPrimaryClip(ClipData.newPlainText(copyLabel, copyPayloadOf(message)))
         Toast.makeText(context, copiedWord, Toast.LENGTH_SHORT).show()
+    }
+    // 选图：Android 13+ 的 Photo Picker，不用申请存储权限；读图与压缩在 IO 线程上
+    val imageScope = rememberCoroutineScope()
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        imageScope.launch {
+            AgentImage.load(context, uri)
+                .onSuccess { conversation.addImage(it) }
+                .onFailure {
+                    Toast.makeText(
+                        context,
+                        it.message ?: context.getString(R.string.agent_image_load_failed),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+        }
     }
 
     // new content arrives at the bottom: follow it (not while the player is scrolling up to read)
@@ -237,6 +265,13 @@ fun AgentScreen(
                     running = state.running,
                     onSend = { conversation.send(it) },
                     onStop = { conversation.stop() },
+                    images = state.pendingImages,
+                    onAddImage = {
+                        imagePicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                        )
+                    },
+                    onRemoveImage = { conversation.removeImage(it) },
                 )
             }
         }
@@ -433,6 +468,7 @@ private fun failureText(reason: AgentFailure): Int = when (reason) {
     AgentFailure.NETWORK -> R.string.agent_error_network
     AgentFailure.MODEL_NO_TOOLS -> R.string.agent_error_no_tools
     AgentFailure.LOOP_ERROR -> R.string.agent_error_loop
+    AgentFailure.MODEL_NO_IMAGES -> R.string.agent_error_no_images
 }
 
 // ---- the flow ---------------------------------------------------------------------------------------------------
@@ -451,7 +487,7 @@ internal fun MessageRow(
     onRunGame: (String) -> Unit = {},
 ) {
     if (message.role == AgentRole.USER) {
-        UserBubbleText(message.text, message.pending, onCopy?.let { cb -> { cb(message) } })
+        UserBubbleText(message, onCopy?.let { cb -> { cb(message) } })
     } else {
         AssistantBlock(
             message, streaming, markdownState, onToolsClick, onCopy, subagents, subagentRuns,
@@ -465,28 +501,37 @@ internal fun copyPayloadOf(message: AgentMessage): String = message.text
 
 /** The player's bubble: the soft navy wash with the hairline, 13sp — the size the answers match. */
 @Composable
-private fun UserBubbleText(text: String, interrupted: Boolean = false, onCopy: (() -> Unit)? = null) {
-    Column(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            Text(
-                text,
-                style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
-                color = AgentPalette.Ink,
-                modifier = Modifier
-                    .fillMaxWidth(0.84f)
-                    .background(AgentPalette.Bubble, RoundedCornerShape(14.dp))
-                    .border(1.dp, AgentPalette.BubbleBorder, RoundedCornerShape(14.dp))
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+private fun UserBubbleText(message: AgentMessage, onCopy: (() -> Unit)? = null) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        // the pictures first, right-aligned like the bubble; a picture-only turn has no text bubble
+        if (message.images.isNotEmpty()) {
+            AttachmentThumbnails(
+                message.images,
+                modifier = Modifier.fillMaxWidth(),
             )
         }
+        if (message.text.isNotBlank()) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                Text(
+                    message.text,
+                    style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
+                    color = AgentPalette.Ink,
+                    modifier = Modifier
+                        .fillMaxWidth(0.84f)
+                        .background(AgentPalette.Bubble, RoundedCornerShape(14.dp))
+                        .border(1.dp, AgentPalette.BubbleBorder, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                )
+            }
+        }
         // 页脚：右边是复制（回答那条同一个样式），左边是这一轮断在 App 没了时的标记
-        if (interrupted || onCopy != null) {
+        if (message.pending || onCopy != null) {
             Row(
                 Modifier.fillMaxWidth().padding(top = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.End,
             ) {
-                if (interrupted) {
+                if (message.pending) {
                     Text(
                         stringResource(R.string.agent_interrupted),
                         style = MaterialTheme.typography.labelSmall,
@@ -501,6 +546,65 @@ private fun UserBubbleText(text: String, interrupted: Boolean = false, onCopy: (
                             stringResource(R.string.agent_copy_message),
                             Modifier.size(15.dp),
                             tint = AgentPalette.Ink2,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The thumbnails of the images on a message (or waiting to be sent).
+ *
+ * The base64 is decoded here, at the bubble: the attachment itself stays a string in the
+ * message, so the history mapper can rebuild it from the engine's session file. The × drops
+ * a picked image before it is sent; sent pictures cannot be taken back.
+ */
+@Composable
+internal fun AttachmentThumbnails(
+    images: List<AgentImageAttachment>,
+    onRemove: ((String) -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    if (images.isEmpty()) return
+    Row(
+        modifier,
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+    ) {
+        images.forEach { image ->
+            val bitmap = remember(image.id, image.base64) { AgentImage.decodeThumbnail(image.base64) }
+            Box(
+                Modifier
+                    .size(96.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(AgentPalette.Panel)
+                    .border(1.dp, AgentPalette.BubbleBorder, RoundedCornerShape(10.dp)),
+            ) {
+                if (bitmap != null) {
+                    Image(
+                        bitmap.asImageBitmap(),
+                        contentDescription = image.fileName,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+                if (onRemove != null) {
+                    Box(
+                        Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(4.dp)
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(AgentPalette.Ground.copy(alpha = 0.85f))
+                            .clickable { onRemove(image.id) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Filled.Close,
+                            stringResource(R.string.agent_image_remove),
+                            Modifier.size(13.dp),
+                            tint = AgentPalette.Ink,
                         )
                     }
                 }
@@ -869,38 +973,64 @@ internal fun AgentInputBar(
     running: Boolean,
     onSend: (String) -> Unit,
     onStop: () -> Unit,
+    images: List<AgentImageAttachment> = emptyList(),
+    onAddImage: () -> Unit = {},
+    onRemoveImage: (String) -> Unit = {},
 ) {
-    val canSend = !running && text.isNotBlank()
-    Row(
-        Modifier.fillMaxWidth().imePadding().padding(bottom = 10.dp),
-        verticalAlignment = Alignment.Bottom,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        OutlinedTextField(
-            text,
-            { onTextChange(it) },
-            Modifier.weight(1f),
-            placeholder = { Text(stringResource(R.string.agent_input_hint)) },
-            maxLines = 4,
-        )
-        Box(
-            Modifier
-                .padding(bottom = 4.dp)
-                .size(46.dp)
-                .clip(RoundedCornerShape(50))
-                .background(if (running || canSend) AgentPalette.Orange else AgentPalette.Panel)
-                .clickable(enabled = running || canSend) {
-                    if (running) onStop()
-                    else onSend(text)   // the ViewModel clears the draft as the words land
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                if (running) Icons.Filled.Stop else Icons.AutoMirrored.Filled.Send,
-                stringResource(if (running) R.string.agent_stop else R.string.agent_send),
-                Modifier.size(20.dp),
-                tint = if (running || canSend) Color.White else AgentPalette.Idle,
+    // A picture alone sends too: the words are optional once an image is attached.
+    val canSend = !running && (text.isNotBlank() || images.isNotEmpty())
+    Column(Modifier.fillMaxWidth().imePadding().padding(bottom = 10.dp)) {
+        if (images.isNotEmpty()) {
+            AttachmentThumbnails(
+                images,
+                onRemove = onRemoveImage,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
             )
+        }
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            // the Photo Picker needs no storage permission on Android 13+
+            IconButton(
+                onClick = onAddImage,
+                enabled = !running,
+                modifier = Modifier.padding(bottom = 4.dp).size(46.dp),
+            ) {
+                Icon(
+                    Icons.Filled.AddPhotoAlternate,
+                    stringResource(R.string.agent_image_add),
+                    Modifier.size(24.dp),
+                    tint = if (running) AgentPalette.Idle else AgentPalette.Ink2,
+                )
+            }
+            OutlinedTextField(
+                text,
+                { onTextChange(it) },
+                Modifier.weight(1f),
+                placeholder = { Text(stringResource(R.string.agent_input_hint)) },
+                maxLines = 4,
+            )
+            Box(
+                Modifier
+                    .padding(bottom = 4.dp)
+                    .size(46.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(if (running || canSend) AgentPalette.Orange else AgentPalette.Panel)
+                    .clickable(enabled = running || canSend) {
+                        if (running) onStop()
+                        else onSend(text)   // the ViewModel clears the draft as the words land
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    if (running) Icons.Filled.Stop else Icons.AutoMirrored.Filled.Send,
+                    stringResource(if (running) R.string.agent_stop else R.string.agent_send),
+                    Modifier.size(20.dp),
+                    tint = if (running || canSend) Color.White else AgentPalette.Idle,
+                )
+            }
         }
     }
 }

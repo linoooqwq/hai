@@ -4,6 +4,9 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -50,6 +53,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.AddComment
+import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.IosShare
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -69,6 +73,7 @@ import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -98,6 +103,7 @@ import com.nx.android.R
 import com.nx.android.agent.AgentMessage
 import com.nx.android.agent.AgentPresets
 import com.nx.android.agent.AgentRole
+import com.nx.android.agent.runtime.AgentImage
 import dev.chrisbanes.haze.HazeInput
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.blur.HazeBlurStyle
@@ -230,6 +236,22 @@ fun AgentPanel(
     val copyLabel = stringResource(R.string.agent_title)
     val clipboard = remember(context) {
         context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+    }
+    // 选图：Android 13+ 的 Photo Picker，不用申请存储权限；读图与压缩在 IO 线程上
+    val imageScope = rememberCoroutineScope()
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        imageScope.launch {
+            AgentImage.load(context, uri)
+                .onSuccess { conversation.addImage(it) }
+                .onFailure {
+                    Toast.makeText(
+                        context,
+                        it.message ?: context.getString(R.string.agent_image_load_failed),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+        }
     }
 
     val last = state.messages.lastOrNull()
@@ -589,6 +611,14 @@ fun AgentPanel(
                     } else {
                         Spacer(Modifier.weight(1f))
                     }
+                    // the picked picture waits above the input; the × takes it back off
+                    if (state.pendingImages.isNotEmpty()) {
+                        AttachmentThumbnails(
+                            state.pendingImages,
+                            onRemove = { conversation.removeImage(it) },
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                        )
+                    }
                     // the composer: the input alone, then the session switcher beside the send
                     OutlinedTextField(
                         state.draft,
@@ -611,6 +641,27 @@ fun AgentPanel(
                         ),
                     )
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        // the Photo Picker needs no storage permission on Android 13+
+                        Box(
+                            Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(AgentPalette.Panel)
+                                .border(1.dp, AgentPalette.Hairline, CircleShape)
+                                .clickable(enabled = !state.running) {
+                                    imagePicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                    )
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Filled.AddPhotoAlternate,
+                                stringResource(R.string.agent_image_add),
+                                Modifier.size(20.dp),
+                                tint = if (state.running) AgentPalette.Idle else AgentPalette.Ink2,
+                            )
+                        }
                         var sessionMenu by remember { mutableStateOf(false) }
                         Box(Modifier.weight(1f)) {
                             Row(
@@ -673,14 +724,17 @@ fun AgentPanel(
                                 )
                             }
                         }
+                        // A picture alone sends too: the words are optional once an image is attached.
+                        val canSend = state.running || state.draft.isNotBlank() ||
+                            state.pendingImages.isNotEmpty()
                         Box(
                             Modifier
                                 .size(40.dp)
                                 .clip(CircleShape)
                                 .background(
-                                    if (state.running || state.draft.isNotBlank()) AgentPalette.Orange else AgentPalette.Panel,
+                                    if (canSend) AgentPalette.Orange else AgentPalette.Panel,
                                 )
-                                .clickable(enabled = state.running || state.draft.isNotBlank()) {
+                                .clickable(enabled = canSend) {
                                     if (state.running) conversation.stop() else conversation.send(state.draft)
                                 },
                             contentAlignment = Alignment.Center,
@@ -689,7 +743,7 @@ fun AgentPanel(
                                 if (state.running) Icons.Filled.Stop else Icons.AutoMirrored.Filled.Send,
                                 stringResource(if (state.running) R.string.agent_stop else R.string.agent_send),
                                 Modifier.size(20.dp),
-                                tint = if (state.running || state.draft.isNotBlank()) Color.White else AgentPalette.Idle,
+                                tint = if (canSend) Color.White else AgentPalette.Idle,
                             )
                         }
                     }

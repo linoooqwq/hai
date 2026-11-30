@@ -47,6 +47,66 @@ class PiModelListTest {
     }
 
     @Test
+    fun theImagesColumnIsRead() {
+        val table = """
+            provider     model                    context  max-out  thinking  images
+            example      vision-model             128K     8K       no       yes
+            example      text-model               128K     8K       no       no
+        """.trimIndent()
+        val models = PiModelList.parse(table, "example")
+
+        assertEquals(true, models[0].images)
+        assertEquals(false, models[1].images)
+    }
+
+    @Test
+    fun theImagesColumnIsNoInTheSampleTable() {
+        val models = PiModelList.parse(table, "moonshotai-cn")
+
+        assertEquals(false, models[0].images)
+        assertEquals(false, models[1].images)
+    }
+
+    @Test
+    fun knownVisionModelCountsEvenWhenTheColumnSaysNo() {
+        // glm-5.3-flash, 2026-11-30: pi still lists images=no, but the 1x1 probe passes.
+        val table = """
+            provider     model                    context  max-out  thinking  images
+            zhipu        glm-5.3-flash            1M       32K      no       no
+            zhipu        glm-5.3-flashx           1M       32K      no       no
+            zhipu        glm-4.6                  200K     32K      no       no
+        """.trimIndent()
+        val models = PiModelList.parse(table, "zhipu")
+
+        assertEquals(true, models[0].images)
+        assertEquals(true, models[1].images)
+        assertEquals(false, models[2].images)
+    }
+
+    @Test
+    fun knownVisionModelMatchesWithProviderPrefixAndCase() {
+        assertTrue(PiModelList.isKnownVisionModel("zhipu/glm-5.3-flash"))
+        assertTrue(PiModelList.isKnownVisionModel("GLM-5.3-Flash"))
+        assertTrue(PiModelList.isKnownVisionModel("deepseek-flash"))
+        assertTrue(PiModelList.isKnownVisionModel("deepseek-ai/DeepSeek-V4.1-Flash-1017"))
+        assertEquals(false, PiModelList.isKnownVisionModel("glm-4.6"))
+        assertEquals(false, PiModelList.isKnownVisionModel("gpt-oss-120b"))
+        assertEquals(false, PiModelList.isKnownVisionModel("deepseek-chat"))
+    }
+
+    @Test
+    fun aTableWithoutTheImagesColumnReadsAsNo() {
+        val table = """
+            provider     model                    context  max-out  thinking
+            example      text-model               128K     8K       no
+        """.trimIndent()
+        val models = PiModelList.parse(table, "example")
+
+        assertEquals(1, models.size)
+        assertEquals(false, models[0].images)
+    }
+
+    @Test
     fun anotherProvidersRowsAreLeftAlone() {
         // 模糊匹配会把国际版那家也带出来：只留自己要的那一家
         val models = PiModelList.parse(table, "moonshotai-cn")

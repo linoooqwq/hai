@@ -6,6 +6,7 @@ import com.nx.android.agent.AgentChat
 import com.nx.android.agent.AgentEngineMissingException
 import com.nx.android.agent.AgentEvent
 import com.nx.android.agent.AgentFailure
+import com.nx.android.agent.AgentImageAttachment
 import com.nx.android.agent.AgentHistory
 import com.nx.android.agent.AgentMessage
 import com.nx.android.agent.AgentModelConfig
@@ -40,6 +41,7 @@ import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -320,7 +322,10 @@ class PiAgentChat @Inject constructor(
         }
     }
 
-    override suspend fun send(userText: String): Flow<AgentEvent> = channelFlow {
+    override suspend fun send(
+        userText: String,
+        images: List<AgentImageAttachment>,
+    ): Flow<AgentEvent> = channelFlow {
         val config = settings.config
         if (!config.configured) { send(AgentEvent.Failed(AgentFailure.NO_KEY)); return@channelFlow }
 
@@ -357,12 +362,27 @@ class PiAgentChat @Inject constructor(
         var died = false
         try {
             withContext(Dispatchers.IO) {
-                writeCommand(
-                    JSONObject()
-                        .put("id", "req-${++requestSeq}")
-                        .put("type", "prompt")
-                        .put("message", composed),
-                )
+                // The images ride on the prompt command itself, never in the composed text:
+                // base64 in the message would pollute the session and waste tokens, and pi
+                // would not see it as an image. An empty list sends no `images` key at all.
+                val command = JSONObject()
+                    .put("id", "req-${++requestSeq}")
+                    .put("type", "prompt")
+                    .put("message", composed)
+                if (images.isNotEmpty()) {
+                    val attached = JSONArray()
+                    images.forEach { image ->
+                        attached.put(
+                            JSONObject()
+                                .put("type", "image")
+                                .put("data", image.base64)
+                                .put("mimeType", image.mimeType),
+                        )
+                    }
+                    command.put("images", attached)
+                    Log.d(TAG, "prompt with ${images.size} image(s)")
+                }
+                writeCommand(command)
             }
             for (ev in turn.events) {
                 when (ev) {
@@ -905,8 +925,14 @@ internal object PiCatalog {
         val key = providerKey(config.providerId)
         val (envName, _) = keyEnv(config.providerId, config.apiKey)
         val window = contextWindowFor("$key/${config.modelName}")
-        val model = if (window > 0) """{ "id": "${config.modelName}", "contextWindow": $window }"""
-        else """{ "id": "${config.modelName}" }"""
+        // Pi treats a hand-typed model as text-only until told otherwise: without
+        // `"input": ["text", "image"]` it replaces every attachment with
+        // "(image omitted: model does not support images)" — exactly what GLM did on
+        // 2026-12-01 even though the 1x1 probe passed and the App gate allowed it.
+        // Only known vision models get the flag; a text-only model must stay text-only.
+        val input = if (PiModelList.isKnownVisionModel(config.modelName)) """, "input": ["text", "image"]""" else ""
+        val model = if (window > 0) """{ "id": "${config.modelName}", "contextWindow": $window$input }"""
+        else """{ "id": "${config.modelName}"$input }"""
         return """
             {
               "providers": {

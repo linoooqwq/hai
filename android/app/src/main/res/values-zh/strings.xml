@@ -699,6 +699,12 @@
     <string name="agent_error_network">网络不可用</string>
     <string name="agent_error_no_tools">当前模型不支持工具调用</string>
     <string name="agent_error_loop">助手出错了，请重试。</string>
+    <string name="agent_error_no_images">当前模型看不了图片——请换一个支持图片的模型。</string>
+    <string name="agent_image_add">添加图片</string>
+    <string name="agent_image_remove">移除这张图片</string>
+    <string name="agent_image_load_failed">这张图片读不出来</string>
+    <string name="agent_model_supports_images">支持图片</string>
+    <string name="agent_model_test_vision">测识图</string>
     <string name="agent_tool_running">运行中</string>
     <string name="agent_tool_done">完成</string>
     <string name="agent_tool_failed">失败</string>

@@ -7,6 +7,22 @@ import java.io.File
 
 enum class AgentRole { USER, ASSISTANT }
 
+/**
+ * One image the player attached to a turn.
+ *
+ * The base64 is the compressed payload (long edge capped, JPEG), held in memory and in the
+ * rendered message only — it is never written to a file of its own. The engine's session file
+ * keeps its own copy once the turn is sent.
+ */
+data class AgentImageAttachment(
+    val id: String,
+    val fileName: String,
+    val mimeType: String,
+    val base64: String,
+    val width: Int,
+    val height: Int,
+)
+
 data class AgentToolCard(
     val id: String,
     val name: String,
@@ -24,6 +40,8 @@ data class AgentMessage(
     val role: AgentRole,
     val text: String,
     val tools: List<AgentToolCard> = emptyList(),
+    /** The images the player attached to this turn (empty for a text-only turn). */
+    val images: List<AgentImageAttachment> = emptyList(),
     /**
      * 这一轮的思考过程（引擎的 thinking）。
      *
@@ -71,7 +89,7 @@ sealed interface AgentEvent {
     data class FollowUp(val text: String, val tokens: Long = 0L) : AgentEvent
 }
 
-enum class AgentFailure { NO_KEY, BAD_KEY, NETWORK, MODEL_NO_TOOLS, LOOP_ERROR }
+enum class AgentFailure { NO_KEY, BAD_KEY, NETWORK, MODEL_NO_TOOLS, LOOP_ERROR, MODEL_NO_IMAGES }
 
 data class AgentModelConfig(
     val providerId: String,
@@ -92,7 +110,7 @@ data class AgentModelConfig(
 
 interface AgentChat {
     val messages: List<AgentMessage>
-    suspend fun send(userText: String): Flow<AgentEvent>
+    suspend fun send(userText: String, images: List<AgentImageAttachment> = emptyList()): Flow<AgentEvent>
     fun reset()
 
     /**

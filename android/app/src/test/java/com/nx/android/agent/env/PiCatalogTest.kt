@@ -81,6 +81,22 @@ class PiCatalogTest {
     }
 
     @Test
+    fun aKnownVisionModelIsDeclaredWithImageInput() {
+        // Without "input": ["text", "image"] pi treats a hand-typed model as text-only
+        // and drops every attachment — GLM did this on 2026-12-01.
+        val json = PiCatalog.modelsJson(config("glm", "glm-5.3-flash"))
+
+        assertTrue(json!!.contains("\"input\": [\"text\", \"image\"]"))
+    }
+
+    @Test
+    fun aTextOnlyModelIsNotDeclaredWithImageInput() {
+        val json = PiCatalog.modelsJson(config("glm", "glm-4.6"))
+
+        assertFalse(json!!.contains("\"input\""))
+    }
+
+    @Test
     fun theKeyTravelsAsAnEnvironmentName() {
         assertEquals("ZHIPU_API_KEY", PiCatalog.keyEnv("glm", "sk-x").first)
         assertEquals("MOONSHOT_API_KEY", PiCatalog.keyEnv("kimi", "sk-x").first)

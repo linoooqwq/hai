@@ -1,5 +1,6 @@
 package com.nx.android.agent.env
 
+import com.nx.android.agent.AgentImageAttachment
 import com.nx.android.agent.AgentMessage
 import com.nx.android.agent.AgentNotification
 import com.nx.android.agent.AgentRole
@@ -39,6 +40,7 @@ object PiHistoryMapper {
 
         // 正在归拢的一轮
         var question: String? = null
+        var questionImages = mutableListOf<AgentImageAttachment>()
         var cards = mutableListOf<AgentToolCard>()
         var text = StringBuilder()
         var thinking = StringBuilder()
@@ -48,7 +50,10 @@ object PiHistoryMapper {
 
         fun closeTurn() {
             val words = question ?: return
-            out += AgentMessage(nextId++, AgentRole.USER, words, pending = !terminated)
+            out += AgentMessage(
+                nextId++, AgentRole.USER, words,
+                images = questionImages.toList(), pending = !terminated,
+            )
             if (text.isNotEmpty() || cards.isNotEmpty() || notices.isNotEmpty() || thinking.isNotEmpty()) {
                 out += AgentMessage(
                     nextId++, AgentRole.ASSISTANT, text.toString(),
@@ -62,6 +67,7 @@ object PiHistoryMapper {
             tokens = 0L
             terminated = false
             notices.clear()
+            questionImages = mutableListOf()
         }
 
         for (raw in messages) {
@@ -71,6 +77,7 @@ object PiHistoryMapper {
                 "user" -> {
                     closeTurn()
                     question = playerWords(raw)
+                    questionImages = playerImages(raw)
                 }
 
                 "assistant" -> {
@@ -148,6 +155,34 @@ object PiHistoryMapper {
         }
         val words = joined.toString()
         return if (words.contains(PLAYER_SAYS)) words.substringAfterLast(PLAYER_SAYS).trim() else words
+    }
+
+    /**
+     * The player's pictures: the `image` parts of the same message, in order.
+     *
+     * pi stores them as ImageContent (`{type: "image", data: "<base64>", mimeType}`) in the
+     * session file, so a reopened conversation can show the thumbnails again without the app
+     * keeping a copy of its own. The dimensions are unknown here — the bubble only needs the
+     * base64 to decode a thumbnail from.
+     */
+    private fun playerImages(m: JSONObject): MutableList<AgentImageAttachment> {
+        val out = mutableListOf<AgentImageAttachment>()
+        val parts = m.optJSONArray("content") ?: return out
+        for (i in 0 until parts.length()) {
+            val p = parts.optJSONObject(i) ?: continue
+            if (p.optString("type") != "image") continue
+            val data = p.optString("data")
+            if (data.isBlank()) continue
+            out += AgentImageAttachment(
+                id = "history-$i",
+                fileName = "image",
+                mimeType = p.optString("mimeType").ifBlank { "image/png" },
+                base64 = data,
+                width = 0,
+                height = 0,
+            )
+        }
+        return out
     }
 
     /** 结果摘要：首个文本部件。 */

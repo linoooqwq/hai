@@ -37,6 +37,11 @@ class PiModelList @Inject constructor(
         val id: String,
         val contextWindow: Long,
         val reasoning: Boolean,
+        /**
+         * Whether this model can see images (`pi --list-models` `images` column).
+         * False also when the engine is too old to print the column — unknown reads as no.
+         */
+        val images: Boolean = false,
     )
 
     /** 问引擎要这家供应商的模型清单。 */
@@ -115,6 +120,36 @@ class PiModelList @Inject constructor(
         private const val TIMEOUT_SECONDS = 60L
 
         /**
+         * Models the engine's own catalog still reports as `images=no` even though the model
+         * itself is natively multimodal and the endpoint accepts pictures.
+         *
+         * Proven 2026-11-30: `glm-5.3-flash` on the official Z.AI endpoint
+         * (open.bigmodel.cn) passes the 1×1 vision probe (`测识图` shows 通了), but
+         * `pi --list-models` still lists it with `images=no`, so the gate blocked it.
+         * The probe is the ground truth; the catalog lags behind new models. Keep this list
+         * small and only add models whose vision support was verified by a real probe.
+         */
+        private val KNOWN_VISION_MODELS = setOf(
+            "glm-5.3-flash",
+            "glm-5.3-flashx",
+            "glm-4.6v",
+            "glm-4.5v",
+            // DeepSeek official: deepseek-flash is V4.1 Flash (native multimodal, verified
+            // by the user on 2026-11-30 with the first APK), but pi's catalog now lists it
+            // as images=no, so the badge disappeared in the new build — same stale-catalog
+            // problem as GLM. Only the Flash variants are vision; deepseek-chat stays out.
+            "deepseek-flash",
+            "deepseek-v4.1-flash",
+            "deepseek-v4-flash",
+        )
+
+        /** Whether this model id is a known natively-multimodal model, ignoring provider prefix and case. */
+        fun isKnownVisionModel(modelId: String): Boolean {
+            val bare = modelId.substringAfterLast('/').trim().lowercase()
+            return KNOWN_VISION_MODELS.any { bare == it || bare.startsWith("$it-") || bare.startsWith("${it}_") }
+        }
+
+        /**
          * 表格的读法：列与列之间隔着至少两个空格；第一行是表头；只留这一家的行。
          *
          * 读不出的行跳过——stderr 混进来的告警、目录刷新的提示，都不该让清单作废。
@@ -131,6 +166,10 @@ class PiModelList @Inject constructor(
                     id = id,
                     contextWindow = parseTokens(cols[2]),
                     reasoning = cols.getOrElse(4) { "" }.trim() == "yes",
+                    // The `images` column is the first word, but the catalog lags behind new
+                    // models: a known natively-multimodal id counts as vision even when the
+                    // column still says `no` (glm-5.3-flash, 2026-11-30).
+                    images = cols.getOrElse(5) { "" }.trim() == "yes" || isKnownVisionModel(id),
                 )
             }
             return models

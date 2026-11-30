@@ -128,6 +128,51 @@ object AgentModelProbe {
         }
     }
 
+    /** A 1x1 transparent PNG: the smallest picture that still exercises the image path. */
+    private const val TINY_PNG_BASE64 =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+
+    /**
+     * The vision probe's request body: one text part asking what the picture shows, plus the
+     * tiny picture as an `image_url` data URL. Pure function — the unit test drives it.
+     */
+    fun visionTestBody(model: String): String {
+        val imagePart = JSONObject()
+            .put("type", "image_url")
+            .put(
+                "image_url",
+                JSONObject().put("url", "data:image/png;base64,$TINY_PNG_BASE64"),
+            )
+        val content = JSONArray()
+            .put(JSONObject().put("type", "text").put("text", "What is in this image?"))
+            .put(imagePart)
+        return JSONObject()
+            .put("model", model)
+            .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", content)))
+            .put("max_tokens", 1)
+            .put("stream", false)
+            .toString()
+    }
+
+    /**
+     * Vision probe: send the tiny picture and see whether the endpoint accepts it.
+     *
+     * A text-only model (or a router that does not pass images through) answers 400 here,
+     * while the plain [test] passes — that is the difference this probe exists to catch.
+     */
+    fun testVision(baseUrl: String, apiKey: String, model: String): Outcome<Unit> {
+        val answer = call(chatUrl(baseUrl), apiKey, "POST", visionTestBody(model))
+        return when (answer) {
+            is Outcome.Ok -> Outcome.Ok(Unit, answer.millis)
+            is Outcome.Failed ->
+                if (answer.why == Why.NotAccepted && answer.detail.contains("model", ignoreCase = true)) {
+                    Outcome.Failed(Why.ModelUnavailable, answer.detail)
+                } else {
+                    answer
+                }
+        }
+    }
+
     /** 一次请求的答复。 */
     private data class Answer(val code: Int, val body: String)
 
