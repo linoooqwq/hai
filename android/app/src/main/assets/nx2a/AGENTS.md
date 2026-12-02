@@ -33,6 +33,13 @@ to a sub-agent.
   build, the run options). Read it before you answer anything that points at the
   player's present situation - "this game", "now", "just now" - and read it again if
   the player changed page while you were working. Never guess which game they mean.
+- **A game the player names outranks the game on the screen.** The page state is the
+  answer for "this one" / "it" / "now"; when the message names a game ("龙珠", "Zelda",
+  "Catherine"), that name decides which game it is. Resolve the name to the title ID
+  in $NX2A_HOME/library.json (the entries carry the name, the title ID and the pack's
+  folder) and work on that one. (On 2026-11-25 "龙珠 一运行就闪退" was answered about the
+  game that happened to be on the screen: the worker got the wrong title ID and the
+  whole case ran on the wrong game.)
 - "Build failed" means the last build: the one the snapshot names. Not any build
   before it, and not a game that happens to be highlighted in the library.
 - The snapshot's storage line says how much room is left on the phone ("2.2G free of

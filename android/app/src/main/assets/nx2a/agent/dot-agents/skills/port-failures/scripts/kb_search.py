@@ -31,6 +31,12 @@ snippet is not enough.
 Those are the cases this phone already worked through - the same symptom on another game is
 often already solved there, and the answer is one grep away. They are the player's data, so
 they survive every app update.
+
+--issues searches the third corpus: the closed issues of both repositories
+(references/issues/*.jsonl, one issue per line). They are what a port broke and how it was
+put right, in the players' own words - the fork's ones written in chinese. The search is a
+plain substring over the title, the body and the resolution, so a chinese word matches as
+it is written.
 """
 import argparse
 import json
@@ -520,6 +526,75 @@ def local_text_of(rows, words, top=DEFAULT_TOP):
     return '\n'.join(lines)
 
 
+# ---------------------------------------------------------------- the closed issues
+
+# The fields of an issue that a search may look at.
+ISSUE_FIELDS = ('title', 'body', 'resolution')
+
+
+def issues_dir(explicit=''):
+    """Where the closed issues are: the issues folder beside this script."""
+    if explicit:
+        return Path(explicit)
+    here = Path(__file__).resolve().parent
+    for candidate in (here.parent / 'references' / 'issues',
+                      here.parent.parent / 'references' / 'issues'):
+        if candidate.is_dir():
+            return candidate
+    return here.parent / 'references' / 'issues'
+
+
+def read_issues(folder):
+    """Every closed issue in the folder's jsonl files, one issue per line."""
+    rows = []
+    if not folder.is_dir():
+        return rows
+    for path in sorted(folder.glob('*.jsonl')):
+        try:
+            lines = path.read_text(encoding='utf-8').splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            if not line.strip():
+                continue
+            try:
+                rows.append(json.loads(line))
+            except ValueError:
+                continue
+    return rows
+
+
+def issues_matches(row, words):
+    """Does the issue hold every word? The title, the body and the resolution count."""
+    blob = '\n'.join(row.get(field, '') or '' for field in ISSUE_FIELDS).lower()
+    return all(word.lower() in blob for word in words)
+
+
+def issues_text_of(rows, words, top=DEFAULT_TOP):
+    """What a reader sees: the closed issues that hit, and how they were resolved."""
+    shown, total = cap_rows(rows, top)
+    lines = []
+    if words:
+        lines.append('searched the closed issues for: ' + ' '.join(words))
+        lines.append('')
+    for row in shown:
+        lines.append(f"{row.get('repo', '?')} {row.get('ref', '')} [{row.get('kind', '')}]")
+        lines.append(f"  {row.get('title', '')}")
+        body = ' '.join((row.get('body', '') or '').split())
+        if body:
+            lines.append(f"  {body[:SUMMARY_CHARS]}")
+        if row.get('resolution'):
+            lines.append(f"  resolved: {' '.join(row['resolution'].split())[:SUMMARY_CHARS]}")
+        if row.get('url'):
+            lines.append(f"  {row['url']}")
+    if total > len(shown):
+        lines.append('')
+        lines.append(f'({total} issues match, {len(shown)} shown)')
+    if not rows:
+        lines.append('(nothing found)')
+    return '\n'.join(lines)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Search the distilled upstream cases and the knowledge documents")
     parser.add_argument('words', nargs='*', help='the words to look for')
@@ -540,6 +615,9 @@ def main():
     parser.add_argument('--local', action='store_true',
                         help="search this phone's own case files (gamespec/<title ID>/spec.md)")
     parser.add_argument('--cases', default='', help='where the case files are (found by themselves)')
+    parser.add_argument('--issues', action='store_true',
+                        help='search the closed issues (references/issues/*.jsonl) instead of the case index')
+    parser.add_argument('--issues-dir', default='', help='where the closed issues are (found beside this script)')
     parser.add_argument('--json', action='store_true', help='print the result as JSON')
     args = parser.parse_args()
 
@@ -607,6 +685,24 @@ def main():
                              indent=2, ensure_ascii=False, sort_keys=True))
         else:
             print(local_text_of(hits, words, top))
+        return 0
+
+    if args.issues:
+        folder = issues_dir(args.issues_dir)
+        rows = read_issues(folder)
+        if not rows:
+            print(f'error: no closed issues under {folder}', file=sys.stderr)
+            return 1
+        hits = [row for row in rows if issues_matches(row, words)]
+        if args.json:
+            shown, total = cap_rows(hits, top)
+            trimmed = [{key: (value[:SUMMARY_CHARS] if isinstance(value, str) else value)
+                        for key, value in row.items()} for row in shown]
+            print(json.dumps({'ok': True, 'corpus': 'issues', 'folder': str(folder), 'words': words,
+                              'count': len(hits), 'shown': len(trimmed), 'results': trimmed},
+                             indent=2, ensure_ascii=False, sort_keys=True))
+        else:
+            print(issues_text_of(hits, words, top))
         return 0
 
     path = index_path(args.index)

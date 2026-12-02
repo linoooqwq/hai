@@ -35,6 +35,7 @@ into the index (`corpus-fork.json`), and the next game with the same symptom fin
 | What the symptom looks like on a phone, what the first move is, the dead ends | `references/device-findings.md` |
 | How to bring up a new game, how to read a crash report, where a fix belongs | `references/porting-method.md` |
 | Which upstream case is this? | `references/case-index.tsv`, through `scripts/kb_search.py` |
+| Has anybody already hit this? | `references/issues/`, through `scripts/kb_search.py --issues` |
 | What the documents say about this symptom, word for word | the documents, through `scripts/kb_search.py --docs` |
 
 The runtime document opens with a triage table: the symptom, the likely causes in order,
