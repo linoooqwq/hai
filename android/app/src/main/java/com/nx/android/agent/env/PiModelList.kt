@@ -141,6 +141,15 @@ class PiModelList @Inject constructor(
             "deepseek-flash",
             "deepseek-v4.1-flash",
             "deepseek-v4-flash",
+            // Bailian qwen3-vl-plus (added 2026-12-03): the 1x1 vision probe FAILS on
+            // this endpoint — Bailian returns 400 mentioning "model" — but the failure
+            // is about the probe's 1x1 image, not the model: DashScope docs set
+            // Qwen3-VL image min_pixels to 65536 (256x256), the probe sends 1 pixel.
+            // Vision itself is documented by Alibaba Cloud (qwen3-vl-plus + image_url
+            // via the OpenAI-compatible endpoint) and the text probe passes, so the
+            // allowlist entry is the only way to let a real screenshot through pi.
+            // Real verification is a real screenshot in chat after the rebuild.
+            "qwen3-vl-plus",
         )
 
         /** Whether this model id is a known natively-multimodal model, ignoring provider prefix and case. */
