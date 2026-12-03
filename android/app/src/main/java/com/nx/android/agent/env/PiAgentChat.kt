@@ -739,6 +739,11 @@ class PiAgentChat @Inject constructor(
         val pb = ProcessBuilder(
             listOf(
                 binary.absolutePath, "--mode", "rpc",
+                // --provider and --model stay separate: a slash inside the model id
+                // (a local proxy's "llm7/default") must not be split into a provider
+                // pi does not know — pi looks the pair up exactly, and "llm7" is not
+                // in its catalog, so the chat never answers
+                "--provider", PiCatalog.providerKey(config.providerId),
                 "--model", PiCatalog.fullModelId(config),
             ),
         ).directory(nx2a)
@@ -750,6 +755,11 @@ class PiAgentChat @Inject constructor(
         pb.environment()["HOME"] = engine.home.absolutePath
         pb.environment()["http_proxy"] = "http://127.0.0.1:$port"
         pb.environment()["https_proxy"] = pb.environment()["http_proxy"] ?: ""
+        // the local model proxy lives on this phone itself: pi must reach it directly
+        // instead of through the guest CONNECT proxy, which only tunnels https — a
+        // plaintext request to it comes back 405 and the chat never answers
+        pb.environment()["NO_PROXY"] = "127.0.0.1,localhost"
+        pb.environment()["no_proxy"] = "127.0.0.1,localhost"
         pb.environment()["TERM"] = "dumb"
         val (keyName, keyValue) = PiCatalog.keyEnv(config.providerId, config.apiKey)
         pb.environment()[keyName] = keyValue
