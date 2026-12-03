@@ -1,6 +1,6 @@
 package com.nx.android.agent.env
 
-import android.util.Log
+import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetAddress
@@ -88,12 +88,12 @@ class GuestProxy @Inject constructor() {
         try {
             client.soTimeout = 15_000
             val head = readHead(client.getInputStream()) ?: return
-            Log.i(TAG, "request: ${head.lineSequence().firstOrNull()}")
+            log("request: ${head.lineSequence().firstOrNull()}")
             val target = CONNECT_LINE.find(head)?.groupValues?.get(1)
             if (target != null) {
                 val host = target.substringBeforeLast(':')
                 val port = target.substringAfterLast(':').toIntOrNull() ?: 443
-                Log.i(TAG, "CONNECT $host:$port")
+                log("CONNECT $host:$port")
                 // 每个域名都放行：助手要能看上游的 issue、从 GitHub 取文件、查库的文档。
                 // 名字照旧是在这边解析的（guest 自己解析不了），TLS 照旧端到端。
                 val up = Socket()
@@ -107,11 +107,11 @@ class GuestProxy @Inject constructor() {
             // （127.0.0.1:8080）在这边（app 自己的网络栈）是通的。指到别处的
             // 明文请求照旧回 405。
             if (!forwardPlainHttp(head, client)) {
-                Log.i(TAG, "plain http refused (405)")
+                log("plain http refused (405)")
                 writeLine(client.getOutputStream(), "HTTP/1.1 405 Method Not Allowed\r\n\r\n")
             }
         } catch (e: Exception) {
-            Log.i(TAG, "handle failed: ${e.message}")
+            log("handle failed: ${e.message}")
             // a tunneled connection dies with its peer; the loop goes on
         } finally {
             runCatching { upstream?.close() }
@@ -133,18 +133,18 @@ class GuestProxy @Inject constructor() {
         val target = requestLine[1]
         val version = requestLine[2]
         val (host, port, path) = parseHttpTarget(target, lines) ?: run {
-            Log.i(TAG, "plain http: unparsable target $target")
+            log("plain http: unparsable target $target")
             return false
         }
         if (!isLoopback(host)) {
-            Log.i(TAG, "plain http: not loopback $host")
+            log("plain http: not loopback $host")
             return false
         }
-        Log.i(TAG, "plain http forward $method $host:$port$path")
+        log("plain http forward $method $host:$port$path")
         val up = Socket()
         try {
             up.connect(InetSocketAddress(host, port), 15_000)
-            Log.i(TAG, "plain http connected $host:$port")
+            log("plain http connected $host:$port")
             // Origin form to the upstream; the rest of the head goes as it came.
             val rewritten = buildString {
                 append(method).append(' ').append(path).append(' ').append(version).append("\r\n")
@@ -157,9 +157,9 @@ class GuestProxy @Inject constructor() {
             up.getOutputStream().write(rewritten.toByteArray(Charsets.ISO_8859_1))
             up.getOutputStream().flush()
             tunnel(client, up)
-            Log.i(TAG, "plain http tunnel done $host:$port$path")
+            log("plain http tunnel done $host:$port$path")
         } catch (e: Exception) {
-            Log.i(TAG, "plain http failed $host:$port: ${e.message}")
+            log("plain http failed $host:$port: ${e.message}")
             return false
         } finally {
             runCatching { up.close() }
@@ -241,7 +241,15 @@ class GuestProxy @Inject constructor() {
     }
 
     private companion object {
-        const val TAG = "nx2a-guest-proxy"
+        val LOG_FILE = File("/storage/emulated/0/Download/guestproxy.log")
+
+        /** Append a line to the Download log; the release build strips Log calls, so the file is the record. */
+        fun log(msg: String) {
+            runCatching {
+                val ts = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
+                LOG_FILE.appendText("[$ts] $msg\n")
+            }
+        }
         val CONNECT_LINE = Regex("CONNECT (\\S+) HTTP/1\\.[01]")
     }
 }
