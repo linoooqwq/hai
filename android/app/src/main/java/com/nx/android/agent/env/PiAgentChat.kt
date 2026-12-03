@@ -707,6 +707,13 @@ class PiAgentChat @Inject constructor(
         return p
     }
 
+    /** A base URL that points at this phone itself: 127.0.0.1, localhost, or ::1. */
+    private fun isLocalEndpoint(baseUrl: String): Boolean {
+        val host = runCatching { java.net.URI(baseUrl).host }.getOrNull()?.lowercase()
+            ?: return baseUrl.contains("127.0.0.1") || baseUrl.contains("localhost")
+        return host == "127.0.0.1" || host == "localhost" || host == "::1" || host.endsWith(".localhost")
+    }
+
     /** The long-lived rpc process; a config change respawns it on the next turn. */
     @Synchronized
     private fun ensureProcess(config: AgentModelConfig): Channel<BusItem> {
@@ -753,11 +760,14 @@ class PiAgentChat @Inject constructor(
         // the engine's home is the assistant's own folder: its models.json, its sessions and its
         // state stay there, and the environment's reset does not touch them
         pb.environment()["HOME"] = engine.home.absolutePath
-        pb.environment()["http_proxy"] = "http://127.0.0.1:$port"
-        pb.environment()["https_proxy"] = pb.environment()["http_proxy"] ?: ""
-        // the local model proxy lives on this phone itself: pi must reach it directly
-        // instead of through the guest CONNECT proxy, which only tunnels https — a
-        // plaintext request to it comes back 405 and the chat never answers
+        // the local model proxy lives on this phone itself: pi reaches it directly, with
+        // no proxy in its environment at all — the guest CONNECT proxy only tunnels https,
+        // so a plaintext request to it comes back 405, and an older pi does not honour
+        // no_proxy either. Anything else still goes through the guest proxy as before.
+        if (!isLocalEndpoint(config.baseUrl)) {
+            pb.environment()["http_proxy"] = "http://127.0.0.1:$port"
+            pb.environment()["https_proxy"] = pb.environment()["http_proxy"] ?: ""
+        }
         pb.environment()["NO_PROXY"] = "127.0.0.1,localhost"
         pb.environment()["no_proxy"] = "127.0.0.1,localhost"
         pb.environment()["TERM"] = "dumb"
