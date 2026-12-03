@@ -6,6 +6,7 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.URI
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineScope
@@ -29,6 +30,11 @@ import kotlinx.coroutines.launch
  * nothing itself (the name is resolved here, with the app's own stack, so the traffic follows the
  * phone's routes and whatever VPN the player has on), and the listener is still bound to the
  * loopback only.
+ *
+ * Plain http is forwarded too, but only to this phone itself: the guest cannot reach the
+ * loopback directly, so its plain http to a local model proxy (127.0.0.1:8080) has nowhere to
+ * go — here, on the app's own stack, that address answers fine. A plain http request aimed
+ * anywhere else still gets the 405, as before.
  *
  * What that costs: this is now an open relay on 127.0.0.1, so any other app on the phone could
  * borrow it to reach the network through this app, and content the agent reads on the web can
@@ -72,42 +78,125 @@ class GuestProxy @Inject constructor() {
         }
     }
 
-    /** One CONNECT tunnel: read the target, resolve it here, then pipe ciphertext both ways. */
+    /**
+     * One request: a CONNECT tunnel (https), or a plain http request forwarded
+     * to this phone itself (a local model proxy on 127.0.0.1).
+     */
     private suspend fun handle(client: Socket) {
         var upstream: Socket? = null
         try {
             client.soTimeout = 15_000
             val head = readHead(client.getInputStream()) ?: return
             val target = CONNECT_LINE.find(head)?.groupValues?.get(1)
-            if (target == null) {
-                // 这里只走 https（CONNECT）：明文的 http 请求不会代理，回一句明确的
-                // 405 好过直接断线——助手能把这句读成人话
-                writeLine(client.getOutputStream(), "HTTP/1.1 405 Method Not Allowed\r\n\r\n")
+            if (target != null) {
+                val host = target.substringBeforeLast(':')
+                val port = target.substringAfterLast(':').toIntOrNull() ?: 443
+                // 每个域名都放行：助手要能看上游的 issue、从 GitHub 取文件、查库的文档。
+                // 名字照旧是在这边解析的（guest 自己解析不了），TLS 照旧端到端。
+                val up = Socket()
+                upstream = up
+                up.connect(InetSocketAddress(host, port), 15_000)
+                writeLine(client.getOutputStream(), "HTTP/1.1 200 Connection Established\r\n\r\n")
+                tunnel(client, up)
                 return
             }
-            val host = target.substringBeforeLast(':')
-            val port = target.substringAfterLast(':').toIntOrNull() ?: 443
-            // 每个域名都放行：助手要能看上游的 issue、从 GitHub 取文件、查库的文档。
-            // 名字照旧是在这边解析的（guest 自己解析不了），TLS 照旧端到端。
-            val up = Socket()
-            upstream = up
-            up.connect(InetSocketAddress(host, port), 15_000)
-            writeLine(client.getOutputStream(), "HTTP/1.1 200 Connection Established\r\n\r\n")
-            client.soTimeout = 0
-            up.soTimeout = 0
-            // a finished direction half-closes its socket: no truncation for a still-streaming side
-            val toUp = scope.launch { copy(client.getInputStream(), up.getOutputStream()) }
-            val toClient = scope.launch { copy(up.getInputStream(), client.getOutputStream()) }
-            toUp.invokeOnCompletion { runCatching { up.shutdownOutput() } }
-            toClient.invokeOnCompletion { runCatching { client.shutdownOutput() } }
-            toUp.join()
-            toClient.join()
+            // 明文的 http：只转发给本机。guest 直连不到回环地址，本地模型代理
+            // （127.0.0.1:8080）在这边（app 自己的网络栈）是通的。指到别处的
+            // 明文请求照旧回 405。
+            if (!forwardPlainHttp(head, client)) {
+                writeLine(client.getOutputStream(), "HTTP/1.1 405 Method Not Allowed\r\n\r\n")
+            }
         } catch (_: Exception) {
             // a tunneled connection dies with its peer; the loop goes on
         } finally {
             runCatching { upstream?.close() }
             runCatching { client.close() }
         }
+    }
+
+    /**
+     * Forward a plain http request whose target is this phone itself.
+     * False when the request is not a forwardable plain http request
+     * (malformed, or aimed somewhere other than the loopback).
+     */
+    private suspend fun forwardPlainHttp(head: String, client: Socket): Boolean {
+        val lines = head.split("\r\n")
+        if (lines.isEmpty()) return false
+        val requestLine = lines[0].split(" ")
+        if (requestLine.size < 3) return false
+        val method = requestLine[0]
+        val target = requestLine[1]
+        val version = requestLine[2]
+        val (host, port, path) = parseHttpTarget(target, lines) ?: return false
+        if (!isLoopback(host)) return false
+        val up = Socket()
+        try {
+            up.connect(InetSocketAddress(host, port), 15_000)
+            // Origin form to the upstream; the rest of the head goes as it came.
+            val rewritten = buildString {
+                append(method).append(' ').append(path).append(' ').append(version).append("\r\n")
+                for (i in 1 until lines.size) {
+                    if (lines[i].isEmpty()) break
+                    append(lines[i]).append("\r\n")
+                }
+                append("\r\n")
+            }
+            up.getOutputStream().write(rewritten.toByteArray(Charsets.ISO_8859_1))
+            up.getOutputStream().flush()
+            tunnel(client, up)
+        } catch (_: Exception) {
+            return false
+        } finally {
+            runCatching { up.close() }
+        }
+        return true
+    }
+
+    /** host, port, origin-form path for a proxy-style or origin-style request line. */
+    private fun parseHttpTarget(target: String, headLines: List<String>): Triple<String, Int, String>? {
+        if (target.startsWith("http://") || target.startsWith("https://")) {
+            val uri = runCatching { URI(target) }.getOrNull() ?: return null
+            val host = uri.host ?: return null
+            val port = if (uri.port > 0) uri.port else if (target.startsWith("https://")) 443 else 80
+            val path = buildString {
+                append(uri.rawPath?.ifEmpty { "/" } ?: "/")
+                if (!uri.rawQuery.isNullOrEmpty()) append('?').append(uri.rawQuery)
+            }
+            return Triple(host, port, path)
+        }
+        if (target.startsWith("/")) {
+            val hostHeader = headLines.firstOrNull { it.startsWith("Host:", ignoreCase = true) }
+                ?.substringAfter(":", "")?.trim() ?: return null
+            val (host, port) = if (hostHeader.startsWith("[")) {
+                val host = hostHeader.substringAfter("[").substringBefore("]")
+                val port = hostHeader.substringAfter("]:", "").trim().toIntOrNull() ?: 80
+                host to port
+            } else {
+                val host = hostHeader.substringBefore(':').trim()
+                val port = hostHeader.substringAfter(':', "").trim().toIntOrNull() ?: 80
+                host to port
+            }
+            return Triple(host, port, target)
+        }
+        return null
+    }
+
+    private fun isLoopback(host: String): Boolean {
+        val h = host.lowercase().removePrefix("[").removeSuffix("]")
+        return h == "127.0.0.1" || h == "localhost" || h == "::1" || h.endsWith(".localhost")
+    }
+
+    /** Pipe both directions until one side closes; a finished direction half-closes. */
+    private suspend fun tunnel(client: Socket, up: Socket) {
+        client.soTimeout = 0
+        up.soTimeout = 0
+        // a finished direction half-closes its socket: no truncation for a still-streaming side
+        val toUp = scope.launch { copy(client.getInputStream(), up.getOutputStream()) }
+        val toClient = scope.launch { copy(up.getInputStream(), client.getOutputStream()) }
+        toUp.invokeOnCompletion { runCatching { up.shutdownOutput() } }
+        toClient.invokeOnCompletion { runCatching { client.shutdownOutput() } }
+        toUp.join()
+        toClient.join()
     }
 
     /** The request head's bytes, up to the blank line; null when the peer hung up. */

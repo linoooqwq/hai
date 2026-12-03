@@ -73,6 +73,10 @@ class PiRunner @Inject constructor(
         pb.environment()["HOME"] = engine.home.absolutePath
         pb.environment()["http_proxy"] = "http://127.0.0.1:$proxyPort"
         pb.environment()["https_proxy"] = pb.environment()["http_proxy"]
+        // plain http to this phone itself is forwarded by the guest proxy too,
+        // so pi must not bypass it for loopback
+        pb.environment()["NO_PROXY"] = ""
+        pb.environment()["no_proxy"] = ""
         pb.environment()["TERM"] = "dumb"
         val (keyName, keyValue) = PiCatalog.keyEnv(config.providerId, config.apiKey)
         pb.environment()[keyName] = keyValue

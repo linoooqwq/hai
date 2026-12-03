@@ -707,13 +707,6 @@ class PiAgentChat @Inject constructor(
         return p
     }
 
-    /** A base URL that points at this phone itself: 127.0.0.1, localhost, or ::1. */
-    private fun isLocalEndpoint(baseUrl: String): Boolean {
-        val host = runCatching { java.net.URI(baseUrl).host }.getOrNull()?.lowercase()
-            ?: return baseUrl.contains("127.0.0.1") || baseUrl.contains("localhost")
-        return host == "127.0.0.1" || host == "localhost" || host == "::1" || host.endsWith(".localhost")
-    }
-
     /** The long-lived rpc process; a config change respawns it on the next turn. */
     @Synchronized
     private fun ensureProcess(config: AgentModelConfig): Channel<BusItem> {
@@ -760,16 +753,15 @@ class PiAgentChat @Inject constructor(
         // the engine's home is the assistant's own folder: its models.json, its sessions and its
         // state stay there, and the environment's reset does not touch them
         pb.environment()["HOME"] = engine.home.absolutePath
-        // the local model proxy lives on this phone itself: pi reaches it directly, with
-        // no proxy in its environment at all — the guest CONNECT proxy only tunnels https,
-        // so a plaintext request to it comes back 405, and an older pi does not honour
-        // no_proxy either. Anything else still goes through the guest proxy as before.
-        if (!isLocalEndpoint(config.baseUrl)) {
-            pb.environment()["http_proxy"] = "http://127.0.0.1:$port"
-            pb.environment()["https_proxy"] = pb.environment()["http_proxy"] ?: ""
-        }
-        pb.environment()["NO_PROXY"] = "127.0.0.1,localhost"
-        pb.environment()["no_proxy"] = "127.0.0.1,localhost"
+        // All of pi's traffic rides the guest proxy — https through CONNECT as
+        // before, and plain http to this phone itself forwarded by the proxy
+        // too. The guest cannot reach the loopback directly, so a local model
+        // proxy (127.0.0.1:8080) is only reachable through it; NO_PROXY is
+        // cleared so pi does not try to bypass the proxy for loopback.
+        pb.environment()["http_proxy"] = "http://127.0.0.1:$port"
+        pb.environment()["https_proxy"] = pb.environment()["http_proxy"] ?: ""
+        pb.environment()["NO_PROXY"] = ""
+        pb.environment()["no_proxy"] = ""
         pb.environment()["TERM"] = "dumb"
         val (keyName, keyValue) = PiCatalog.keyEnv(config.providerId, config.apiKey)
         pb.environment()[keyName] = keyValue
