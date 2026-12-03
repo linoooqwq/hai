@@ -150,6 +150,7 @@
     <string name="phantom_manual_title">手动操作</string>
     <string name="phantom_manual_toggle">Android 14 及以上：开发者选项 › 停用子进程限制。</string>
     <string name="phantom_manual_pc">在电脑上用 adb：</string>
+    <string name="phantom_manual_confirm">我已在别处手动关闭</string>
     <string name="phantom_close">关闭</string>
     <string name="phantom_notifications_on">打开通知</string>
     <string name="phantom_notifications_off">本应用的通知已关闭：请在下方输入配对码，并把设置与本应用分屏显示。</string>

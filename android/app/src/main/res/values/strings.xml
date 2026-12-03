@@ -151,6 +151,7 @@
     <string name="phantom_manual_title">Manually</string>
     <string name="phantom_manual_toggle">Android 14 and newer: Developer options › Disable child process restrictions.</string>
     <string name="phantom_manual_pc">From a PC with adb:</string>
+    <string name="phantom_manual_confirm">I already turned it off elsewhere</string>
     <string name="phantom_close">Close</string>
     <string name="phantom_notifications_on">Turn on notifications</string>
     <string name="phantom_notifications_off">The app\'s notifications are off: type the code below instead, with the screen split between Settings and the app.</string>

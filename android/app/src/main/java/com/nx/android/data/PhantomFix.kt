@@ -115,6 +115,18 @@ object PhantomFix {
     /** The fix's own note: it was done here before, so Android 12's unreadable setting is known */
     private fun prefs(ctx: Context) = ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
+    /**
+     * The player turned the limit off outside the app (adb on a PC, another tool on the phone):
+     * remember it, so the checklist on Android 12 stops asking. This is the player's word, not a
+     * reading — the app still cannot read the setting on Android 12. Setting [State.Done] makes the
+     * checklist read the limit again, the same as after the automatic fix.
+     */
+    fun markFixedManually(ctx: Context) {
+        if (state is State.Working) return
+        prefs(ctx).edit().putBoolean("fixed", true).apply()
+        state = State.Done
+    }
+
     /** Runs a program and gives back what it printed */
     private fun runCmd(vararg cmd: String): String = runCatching {
         val p = ProcessBuilder(*cmd).redirectErrorStream(true).start()
