@@ -23,17 +23,33 @@ class GamespecExporter @Inject constructor(
 ) {
 
     /**
+     * 导出一局用的构建包（配置档案包）：这局不是 main 构建的时候才有这个入口。
+     *
+     * @param configFolder 构建包的文件夹名（包记录的 built_from）
+     */
+    suspend fun exportBuildCore(context: Context, titleId: String, configFolder: String): Result<File> {
+        if (configFolder.isBlank()) return Result.failure(IllegalArgumentException("no config"))
+        return pack(context, titleId, "config_pack.py", listOf("--config", configFolder), "$titleId-config.zip")
+    }
+
+    /**
      * 打包一局的档案。
      *
      * @return 成功时是下载目录里那份 zip；失败时是失败的原因（一句话，给玩家看的）
      */
     suspend fun export(context: Context, titleId: String): Result<File> {
         if (titleId.isBlank()) return Result.failure(IllegalArgumentException("no title id"))
-        val tmp = File(paths.tmp, "gamespec-export.zip")
+        return pack(context, titleId, "gamespec_pack.py", emptyList(), "$titleId-gamespec.zip")
+    }
+
+    /** 在环境里跑打包器，把 zip 放进下载目录（导出是快照，档案与配置本身不动） */
+    private suspend fun pack(context: Context, titleId: String, tool: String,
+                             extraArgs: List<String>, targetName: String): Result<File> {
+        val tmp = File(paths.tmp, targetName)
         val failure = runCatching {
-            val tool = File(File(paths.tool, "tools"), "gamespec_pack.py")
-            if (!tool.isFile) return@runCatching "the packer is not on this phone"
-            val process = guest.guest(listOf(tool.absolutePath, "--game", titleId, "--out", tmp.absolutePath))
+            val script = File(File(paths.tool, "tools"), tool)
+            if (!script.isFile) return@runCatching "the packer is not on this phone"
+            val process = guest.guest(listOf(script.absolutePath, "--game", titleId, "--out", tmp.absolutePath) + extraArgs)
             val output = process.inputStream.bufferedReader().readText()
             val code = process.waitFor()
             if (code != 0) {
@@ -45,7 +61,7 @@ class GamespecExporter @Inject constructor(
 
         // 分享出去的与下载目录里的是同一份：玩家在文件管理器里也能找到
         val dir = File(SaveShare.packagesDir(context), "gamespec")
-        val target = File(dir, "$titleId-gamespec.zip")
+        val target = File(dir, targetName)
         runCatching {
             dir.mkdirs()
             tmp.copyTo(target, overwrite = true)

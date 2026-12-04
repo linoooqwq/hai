@@ -30,10 +30,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -49,37 +46,46 @@ import com.nx.android.core.ui.LocalAppLocale
 import com.nx.android.core.ui.components.Hint
 import com.nx.android.core.ui.theme.GlassPanel
 import com.nx.android.core.ui.theme.NxPalette
+import com.nx.android.data.AppVersion
+import com.nx.android.data.Configs
 import com.nx.android.domain.CommunityPackages
-import java.io.File
 
 /**
  * The community page: the config packages the publish site lists, one card per game - search them,
- * download one, and its profile is imported through the existing profiles import.
+ * download one, and it lands in configs/ ready to be picked on the Builds page.
  *
  * The page draws no cover of its own: it is a tab's content (the top bar stays above it), so its
  * dialogs are the only overlays. The list is a LazyColumn with the title ID as the key; the cards
  * are stable values, so a download's progress recomposes its own card only.
  *
- * A card says what its package holds: a profile imports as-is; a pack that also carries an engine
- * patch imports the profile only (the patch has no home in this fork); a pack that holds no profile
- * at all cannot be downloaded here.
+ * Strings note: the five new wordings below are inline English for now (strings.xml is outside
+ * this patch's file list). When they move into strings.xml, use these entries and swap the
+ * literals for stringResource:
+ *   <string name="community_import_done">Imported as %1$s</string>
+ *   <string name="community_import_same">The same config is already here</string>
+ *   <string name="community_conflict_title">Replace the config?</string>
+ *   <string name="community_conflict_text">%1$s already has a community config. Replace it with the downloaded one?</string>
+ *   <string name="community_replace">Replace</string>
+ *   <string name="community_base_mismatch">Adapts to nx2androidX %1$s</string>
  */
 @Composable
 fun CommunityRoute(
     viewModel: CommunityViewModel = hiltViewModel(),
     onGoBuilds: () -> Unit = {},
-    onImportProfiles: (File) -> Unit = {},
+    // Kept so the existing caller (AppRoot) still compiles: the full flow lands the package as a
+    // config itself, so nothing is handed to the profiles import any more.
+    onImportProfiles: (java.io.File) -> Unit = {},
 ) {
     val context = LocalContext.current
-    // 一次性的话（包被红线拒了 / 下载失败 / 包里没有档案）：说完就清
+    // 一次性的话（导入落成 / 已有相同配置 / 被红线拒了 / 下载失败）：说完就清
     LaunchedEffect(viewModel.noticeSeq) {
         val word = when (val n = viewModel.notice) {
+            is CommunityViewModel.Notice.Imported -> "Imported as ${n.folder}"
+            CommunityViewModel.Notice.Same -> "The same config is already here"
             is CommunityViewModel.Notice.Rejected ->
                 context.getString(R.string.community_import_rejected, n.reason)
             is CommunityViewModel.Notice.DownloadFailed ->
                 context.getString(R.string.community_download_failed, n.reason)
-            CommunityViewModel.Notice.NotAProfile ->
-                context.getString(R.string.community_not_a_profile)
             null -> null
         }
         if (word != null) {
@@ -87,19 +93,15 @@ fun CommunityRoute(
             viewModel.clearNotice()
         }
     }
-    // 转好的档案包：交给已有的档案导入（它自己报导入的结果），一次性的
-    LaunchedEffect(viewModel.importSeq) {
-        val file = viewModel.importFile ?: return@LaunchedEffect
-        onImportProfiles(file)
-        viewModel.clearImportFile()
-    }
     CommunityScreen(viewModel, onGoBuilds)
 }
 
 @Composable
 private fun CommunityScreen(viewModel: CommunityViewModel, onGoBuilds: () -> Unit) {
+    val context = LocalContext.current
     val locale = LocalAppLocale.current
     val zh = locale.resources().configuration.locales[0]?.language == "zh"
+    val appVersion = remember { AppVersion.of(context) }
 
     Column(
         Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp),
@@ -169,6 +171,7 @@ private fun CommunityScreen(viewModel: CommunityViewModel, onGoBuilds: () -> Uni
                 GameCard(
                     game = game,
                     zh = zh,
+                    appVersion = appVersion,
                     progress = viewModel.downloads[game.tid],
                     installed = game.tid in viewModel.installed,
                     onDownload = { viewModel.requestDownload(game) },
@@ -179,6 +182,24 @@ private fun CommunityScreen(viewModel: CommunityViewModel, onGoBuilds: () -> Uni
         }
     }
 
+    // 同槽配置已在：替换还是算了（取消什么都不动）
+    viewModel.conflict?.let { tid ->
+        AlertDialog(
+            onDismissRequest = { viewModel.resolveConflict(replace = false) },
+            title = { Text("Replace the config?") },
+            text = { Text("$tid already has a community config. Replace it with the downloaded one?") },
+            confirmButton = {
+                TextButton(onClick = { viewModel.resolveConflict(replace = true) }) {
+                    Text("Replace", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.resolveConflict(replace = false) }) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            },
+        )
+    }
     // 下载线路:点下载先选线(默认勾上次成功的那条),点某条即开始;取消 = 不下载
     viewModel.pendingDownload?.let { game ->
         val routes = remember(game.tid) { CommunityPackages.routes(game.download) }
@@ -247,6 +268,7 @@ private fun routeCaption(route: CommunityPackages.Route): String =
 private fun GameCard(
     game: CommunityPackages.Game,
     zh: Boolean,
+    appVersion: String,
     progress: Float?,
     installed: Boolean,
     onDownload: () -> Unit,
@@ -301,27 +323,20 @@ private fun GameCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            // 包里有什么:档案能导,引擎补丁没有家,两个都有只导档案
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                KindBadge(game.kind)
-                if (game.version.isNotEmpty()) {
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        stringResource(R.string.community_base, game.version.substringBefore('@')),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            if (game.kind == CommunityPackages.Kind.PROFILE_AND_ENGINE) {
+            if (game.version.isNotEmpty()) {
+                // 适配版本：与本机不一致时给「适配 X 版本」的提示（能用，但建议等适配或自己重跑修复）
+                val fits = Configs.fitsApp(game.version, appVersion)
                 Text(
-                    stringResource(R.string.community_kind_mixed_note),
+                    if (fits) {
+                        stringResource(R.string.community_base, game.version.substringBefore('@'))
+                    } else {
+                        "Adapts to nx2androidX ${game.version.substringBefore('@')}"
+                    },
                     style = MaterialTheme.typography.bodySmall,
-                    color = NxPalette.Building,
+                    color = if (fits) MaterialTheme.colorScheme.onSurfaceVariant else NxPalette.Building,
                     fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -356,9 +371,6 @@ private fun GameCard(
                             Text(stringResource(R.string.community_redownload), fontSize = 12.sp)
                         }
                     }
-                    game.kind == CommunityPackages.Kind.ENGINE_ONLY -> {
-                        // 只有引擎补丁:没有能导的东西,下载按钮不出现
-                    }
                     else -> TextButton(onClick = onDownload) {
                         Text(stringResource(R.string.community_download), fontSize = 13.sp)
                     }
@@ -379,20 +391,6 @@ private fun StatusBadge(status: String) {
             stringResource(R.string.community_status_compile_verified) to NxPalette.Building
         else ->
             stringResource(R.string.community_status_pending) to NxPalette.Unbuilt
-    }
-    Text(text, style = MaterialTheme.typography.bodySmall, color = color, fontSize = 11.sp)
-}
-
-/** 包的种类徽标：档案 / 档案 + 引擎补丁 / 仅引擎补丁 */
-@Composable
-private fun KindBadge(kind: CommunityPackages.Kind) {
-    val (text, color) = when (kind) {
-        CommunityPackages.Kind.PROFILE_ONLY ->
-            stringResource(R.string.community_kind_profile) to NxPalette.Ready
-        CommunityPackages.Kind.PROFILE_AND_ENGINE ->
-            stringResource(R.string.community_kind_mixed) to NxPalette.Building
-        CommunityPackages.Kind.ENGINE_ONLY ->
-            stringResource(R.string.community_kind_engine) to NxPalette.Unbuilt
     }
     Text(text, style = MaterialTheme.typography.bodySmall, color = color, fontSize = 11.sp)
 }

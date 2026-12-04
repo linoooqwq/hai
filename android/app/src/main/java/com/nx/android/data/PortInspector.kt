@@ -1,5 +1,6 @@
 package com.nx.android.data
 
+import com.nx.android.core.storage.AppPaths
 import com.nx.android.domain.GameInfo
 import com.nx.android.domain.GameInfoJson
 import com.nx.android.domain.GameInspector
@@ -8,6 +9,7 @@ import dagger.Binds
 import dagger.Module
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
+import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
 import java.util.concurrent.TimeUnit
@@ -24,12 +26,15 @@ import kotlinx.coroutines.withContext
 @Singleton
 class PortInspector @Inject constructor(
     private val launcher: GuestProcessLauncher,
+    paths: AppPaths,
 ) : GameInspector {
 
-    override suspend fun inspect(gameFile: String, keys: String): GameInfo? = withContext(Dispatchers.IO) {
+    private val configsDir: File = paths.configs
+
+    override suspend fun inspect(gameFile: String, keys: String, config: String): GameInfo? = withContext(Dispatchers.IO) {
         val args = mutableListOf("-m", "porter", "inspect", gameFile, "--json")
         if (keys.isNotBlank()) args += listOf("-k", keys)
-        val process = runCatching { launcher.guest(args) }.getOrNull() ?: return@withContext null
+        val process = runCatching { launcher.guest(args, configEnv(configsDir, config)) }.getOrNull() ?: return@withContext null
         GameInfoJson.decode(readOutput(process, TIMEOUT_MS))
     }
 
@@ -58,6 +63,19 @@ class PortInspector @Inject constructor(
     companion object {
         /** The guest Python starts in seconds; a read that takes longer than this is not going to arrive. */
         const val TIMEOUT_MS = 90_000L
+
+        /**
+         * The effective tree of the chosen build core, for the profile lookup only: the config's
+         * profile/ folder joins the search (first), the same pair of variables a port sets when it
+         * stages the config (porter's _staged_reexec). An inspect never compiles, so the overlay
+         * needs no staging; "" (main) adds nothing.
+         */
+        internal fun configEnv(configsDir: File, config: String): Map<String, String> =
+            if (config.isBlank()) emptyMap()
+            else mapOf(
+                "DM_GAMES_DIR" to File(configsDir, "$config/profile").absolutePath,
+                "DM_GAMES_FIRST" to "1",
+            )
     }
 }
 

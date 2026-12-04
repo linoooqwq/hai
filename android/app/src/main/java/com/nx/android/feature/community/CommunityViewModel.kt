@@ -9,23 +9,19 @@ import androidx.lifecycle.viewModelScope
 import com.nx.android.data.CommunityRepository
 import com.nx.android.domain.CommunityPackages
 import dagger.hilt.android.lifecycle.HiltViewModel
-import java.io.File
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
  * The community page: browse the config packages the publish site lists, search them, download one
- * and import its profile.
+ * and land it in configs/.
  *
  * The list comes from the repository (cache first, the site past the TTL, the cache again when the
  * network is away). Downloads run one per game in the background; the page stays on the list while
- * they run. A downloaded package's profile subtree is rezipped as a profiles package and handed to
- * the existing profiles import (the screen calls it); the engine overlays a package may carry have
- * no home in this fork and are left out, and a package that holds no profile at all is refused
- * before anything is downloaded.
+ * they run. Landing a package is the repository's job - the red lines live next to the package
+ * reading (domain/CommunityPackages.kt), this class only turns outcomes into what the page shows.
  */
 @HiltViewModel
 class CommunityViewModel @Inject constructor(
@@ -35,9 +31,10 @@ class CommunityViewModel @Inject constructor(
 
     /** A one-shot word for the screen (a toast), with the counter that lets the same word come twice */
     sealed interface Notice {
+        data class Imported(val folder: String) : Notice
+        data object Same : Notice
         data class Rejected(val reason: String) : Notice
         data class DownloadFailed(val reason: String) : Notice
-        data object NotAProfile : Notice
     }
 
     var games by mutableStateOf<List<CommunityPackages.Game>>(emptyList())
@@ -78,18 +75,16 @@ class CommunityViewModel @Inject constructor(
         private set
     private val cancelFlags = mutableMapOf<String, Boolean>()
 
-    /** The games whose profile is already in the player's own layer */
+    /** The games whose community config is already here */
     var installed by mutableStateOf<Set<String>>(emptySet())
+        private set
+
+    /** A downloaded package waits on the player's word: the community slot for this game is taken */
+    var conflict by mutableStateOf<String?>(null)
         private set
 
     /** The game whose download waits on the route picker (the dialog is open); null = no dialog */
     var pendingDownload by mutableStateOf<CommunityPackages.Game?>(null)
-        private set
-
-    /** A converted profiles package, handed to the existing import path by the screen (one shot) */
-    var importFile by mutableStateOf<File?>(null)
-        private set
-    var importSeq by mutableIntStateOf(0)
         private set
 
     /** The route the picker pre-selects: the one that last succeeded ("" = never downloaded) */
@@ -125,17 +120,9 @@ class CommunityViewModel @Inject constructor(
         }
     }
 
-    /**
-     * A card's download button: an engine-only pack holds no profile, so it is refused here
-     * (nothing is downloaded); anything else opens the route picker first.
-     */
+    /** A card's download button: the route picker opens first (a download starts from a picked route) */
     fun requestDownload(game: CommunityPackages.Game) {
         if (downloads.containsKey(game.tid)) return
-        if (game.kind == CommunityPackages.Kind.ENGINE_ONLY) {
-            notice = Notice.NotAProfile
-            noticeSeq++
-            return
-        }
         pendingDownload = game
     }
 
@@ -168,7 +155,7 @@ class CommunityViewModel @Inject constructor(
             result
                 .onSuccess {
                     prefs.put(com.nx.android.data.PrefsStore.COMMUNITY_ROUTE, route.id)
-                    convert(game.tid)
+                    land(game.tid, replace = false)
                 }
                 .onFailure {
                     if (it.message != "cancelled") {
@@ -184,30 +171,33 @@ class CommunityViewModel @Inject constructor(
         cancelFlags[tid] = true
     }
 
+    /** The conflict dialog's answer: replace the community config that is here, or keep it */
+    fun resolveConflict(replace: Boolean) {
+        val tid = conflict ?: return
+        conflict = null
+        if (replace) land(tid, replace = true)
+    }
+
     fun clearNotice() {
         notice = null
     }
 
-    /** The screen took the converted package: clear the one-shot handoff */
-    fun clearImportFile() {
-        importFile = null
-    }
-
-    private fun convert(tid: String) {
+    private fun land(tid: String, replace: Boolean) {
         viewModelScope.launch {
-            when (val outcome = withContext(Dispatchers.IO) { repo.importAsProfile(tid) }) {
-                is CommunityRepository.Converted.Ready -> {
-                    importFile = outcome.file
-                    importSeq++
-                    // The import itself runs on the existing path (its own toast says how it went):
-                    // the card flips at once, and the layer is re-read shortly after to say true.
+            val outcome = withContext(Dispatchers.IO) { repo.import(tid, replace) }
+            when (outcome) {
+                is CommunityRepository.Imported.Parked -> {
                     installed = installed + tid
-                    viewModelScope.launch {
-                        delay(8000)
-                        installed = withContext(Dispatchers.IO) { repo.installedTids() }
-                    }
+                    notice = Notice.Imported(outcome.folder)
+                    noticeSeq++
                 }
-                is CommunityRepository.Converted.Rejected -> {
+                is CommunityRepository.Imported.Same -> {
+                    installed = installed + tid
+                    notice = Notice.Same
+                    noticeSeq++
+                }
+                is CommunityRepository.Imported.Conflict -> conflict = tid
+                is CommunityRepository.Imported.Rejected -> {
                     notice = Notice.Rejected(outcome.reason)
                     noticeSeq++
                 }

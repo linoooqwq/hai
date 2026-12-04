@@ -14,6 +14,7 @@ class AppPaths @Inject constructor(
     val files = context.filesDir
     val rootfs = File(files, "rootfs")
     val tool = File(files, "tool")
+    val configs = File(files, "configs")
     val home = File(files, "home")
     val nxHome = File(files, "nx2a")
     val tmp = File(files, "tmp")

@@ -4,9 +4,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
-import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
-import java.util.zip.ZipOutputStream
 
 /**
  * The community config packages: the list the publish site serves (games.json) and the packages it
@@ -20,10 +18,13 @@ import java.util.zip.ZipOutputStream
  * the link text), and every entry's canonical path is checked against the staging folder, so nothing
  * a package carries can land outside it.
  *
- * This fork imports a community package's profile subtree as a regular game profile (see
- * profileZip): the engine overlays a package may carry have no home here, so they are left out.
+ * A checked package lands whole as a build config (profile + engine overlay) under configs/ - see
+ * [land]. The profile-only rezip the simplified tab used is gone: the overlay has a home now.
  */
 object CommunityPackages {
+
+    /** The label a community download lands under: configs/<tid>--community (one slot per game) */
+    const val LABEL = "community"
 
     /** The publish site's index: the list of community packages, a plain JSON array */
     const val INDEX_URL = "https://zfitness.github.io/nx2a-config-packages/games.json"
@@ -52,9 +53,6 @@ object CommunityPackages {
     const val STATUS_COMPILE_VERIFIED = "compile-verified"
     const val STATUS_PENDING = "pending"
 
-    /** What a community package holds for this app: a profile, an engine patch, or both */
-    enum class Kind { PROFILE_ONLY, PROFILE_AND_ENGINE, ENGINE_ONLY }
-
     /** Where a config came from, as the site's index carries it (kind "pr" links, kind "user" does not) */
     data class Source(val kind: String, val label: String, val url: String)
 
@@ -78,13 +76,6 @@ object CommunityPackages {
         /** The name to show: the player's language first, the other one as the fallback */
         fun name(zh: Boolean): String =
             (if (zh) nameZh.ifEmpty { nameEn } else nameEn.ifEmpty { nameZh }).ifEmpty { tid }
-
-        /** What this package holds for this app: only a profile imports, an engine patch has no home here */
-        val kind: Kind get() = when {
-            profile > 0 && overlay == 0 -> Kind.PROFILE_ONLY
-            profile > 0 -> Kind.PROFILE_AND_ENGINE
-            else -> Kind.ENGINE_ONLY
-        }
     }
 
     /**
@@ -187,7 +178,7 @@ object CommunityPackages {
     /**
      * Unpack a package into [staging] and check it against the red lines: the path rules, the
      * forbidden content, the schema, the per-file digests. On Ok the staging folder holds the
-     * package's files for profileZip; on Rejected it may hold half of it (the caller sweeps it).
+     * package's files for [land]; on Rejected it may hold half of it (the caller sweeps it).
      */
     fun inspect(zip: File, staging: File, maxBytes: Long = MAX_PACKAGE_BYTES): Check {
         staging.deleteRecursively()
@@ -276,44 +267,44 @@ object CommunityPackages {
     }
 
     /**
-     * Rezip a checked package's profile subtree as a profiles package: the profile/<TID>/ files
-     * land as <TID>/ at the zip root, which is what the porter's import_zip reads (the manifest
-     * and spec stay out - they are not game profiles). The engine overlays stay out too: they have
-     * no home in this fork. Null when the package carries no usable profile (no game.tsv for its
-     * game). The file is written through a .part file and only put in place when whole.
+     * Land a checked package as configs/<tid>--<label>, in one rename: either the whole config is
+     * there or it is not. The manifest lands as published (provenance, verification and base refs
+     * stay); spec.md rides along when the package carries one. Only the manifest's own files land -
+     * anything else the zip held stays in the staging folder and is swept by the caller.
      */
-    fun profileZip(staging: File, manifest: Manifest, out: File): File? {
-        val tid = manifest.game
-        val profileKeys = manifest.files.keys
-            .filter { it.startsWith("profile/$tid/") }
-            .sorted()
-        if (profileKeys.isEmpty()) return null
-        if (!File(staging, "profile/$tid/game.tsv").isFile) return null
-        out.parentFile?.mkdirs()
-        val tmp = File(out.path + ".part")
-        try {
-            ZipOutputStream(tmp.outputStream().buffered()).use { zos ->
-                for (key in profileKeys) {
-                    val src = File(staging, key)
-                    if (!src.isFile) return null
-                    zos.putNextEntry(ZipEntry(key.removePrefix("profile/")))
-                    src.inputStream().use { it.copyTo(zos) }
-                    zos.closeEntry()
-                }
-            }
-        } catch (e: IOException) {
-            tmp.delete()
-            return null
+    fun land(staging: File, manifest: Manifest, configsDir: File, label: String = LABEL): File {
+        val target = folderFor(configsDir, manifest.game, label)
+        if (target.exists()) throw IOException("${target.name} is already here")
+        val land = File(staging, ".land")
+        land.deleteRecursively()
+        for (rel in manifest.files.keys) {
+            val dst = File(land, rel)
+            dst.parentFile?.mkdirs()
+            File(staging, rel).copyTo(dst, overwrite = true)
         }
-        if (out.exists() && !out.delete()) {
-            tmp.delete()
-            return null
+        val spec = File(staging, "spec.md")
+        if (spec.isFile) spec.copyTo(File(land, "spec.md"), overwrite = true)
+        File(staging, "manifest.json").copyTo(File(land, "manifest.json"), overwrite = true)
+        configsDir.mkdirs()
+        if (!land.renameTo(target)) {
+            land.deleteRecursively()
+            throw IOException("the config could not be put in place")
         }
-        if (!tmp.renameTo(out)) {
-            tmp.delete()
-            return null
+        return target
+    }
+
+    /** The folder a community download for [tid] lands in */
+    fun folderFor(configsDir: File, tid: String, label: String = LABEL): File =
+        File(configsDir, "${tid.uppercase()}--$label")
+
+    /** The config's content fingerprint (the same algorithm as Configs' and the porter's digest_of) */
+    fun digestOf(files: Map<String, String>): String {
+        val h = MessageDigest.getInstance("SHA-256")
+        for (path in files.keys.sorted()) {
+            h.update(path.toByteArray(Charsets.UTF_8)); h.update(0.toByte())
+            h.update(files.getValue(path).toByteArray(Charsets.UTF_8)); h.update(0.toByte())
         }
-        return out
+        return h.digest().hex()
     }
 
     /** The red-line reason a path may not ride in a package, or null when it may (the gate's refuse_reason) */

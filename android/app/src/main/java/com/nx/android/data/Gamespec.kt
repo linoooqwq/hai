@@ -57,12 +57,14 @@ object Gamespec {
         kind: String,
         detail: String = "",
         at: Long = System.currentTimeMillis(),
+        config: String = "",
     ) {
         if (titleId.isBlank()) return
         val line = JSONObject().apply {
             put("ts", at)
             put("kind", kind)
             if (detail.isNotBlank()) put("detail", detail.take(300))
+            if (config.isNotBlank()) put("config", config)
         }.toString()
         runCatching {
             val dir = dir(nxHome, titleId)

@@ -77,13 +77,14 @@ def romfs_sizes(d):   # {path in the RomFS: size} of the pack in d, '/'-separate
 
 
 def build(dst, *, profile, version, display, patched, romfs, shaders, aoc=None, sysdata=None, language='en-US', package=None, env=(), settings=None, files=None, text=None,
-          host=None, icon=None, drivers=None, profile_h=None, no_lsfg=None, pack_base=None, romfs_at=None, progress=None):
+          host=None, icon=None, drivers=None, profile_h=None, no_lsfg=None, pack_base=None, romfs_at=None, progress=None, built_from=None):
     """Write the pack to dst (replacing it). profile: the AndroidProfile; package: the app's, when not the profile's; env: more env.txt rows, after the profile's; settings: settings.txt values over the profile's;
     files: {name in the pack: source} (the 60 fps memory writes, fpslock.tsv; the button-icon font; subfolders for the app's mode: host/, drivers/, overlay/, icon.png);
     text: {name in the pack: its text} (the launcher's lists: languages.txt, drivers.txt); host/icon/drivers: the app's artifacts, named in the manifest;
     pack_base: where the pack lives on the device (the app's mode carries it in its own folder; else the app's files folder); profile_h: sha256 of the game_profile.h the host was built with (porter host);
     romfs_at: a folder on the device that holds the game's RomFS (the app's mode: the build folder's own RomFS). The pack does not carry the RomFS then: its env.txt says where the host reads it from,
     and the manifest says the same, so the app knows the pack needs that folder.
+    built_from: the build config the pack was built from ({kind: config, folder, title, digest, at} or {kind: main}) - a rebuild compiles with that config again.
     Returns the manifest"""
     package = package or profile.package
     if romfs_at: romfs = None   # the RomFS is read from that folder, not from the pack
@@ -138,6 +139,7 @@ def build(dst, *, profile, version, display, patched, romfs, shaders, aoc=None, 
     if drivers: man['drivers'] = list(drivers)
     if profile_h: man['profile_h'] = profile_h
     if no_lsfg is not None: man['no_lsfg'] = bool(no_lsfg)   # the runtime build's lsfg switch: part of the build fingerprint
+    if built_from: man['built_from'] = built_from   # the build config the pack was built from: a rebuild compiles with that config again, not whatever happens to be selected later
     if romfs_at: man['romfs_at'] = romfs_at   # the folder the RomFS is read from: the pack does not carry it, so the app checks that folder before the game runs
     man['player_api_revision'] = PLAYER_API_REVISION   # the runtime interface the pack was built against: the app rebuilds the runtime when its own revision differs
     if parts := {p: k for p in SEEDABLE if (k := part_key(tmp, p))}: man['parts'] = parts   # the content keys install's seeding compares

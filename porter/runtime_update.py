@@ -11,6 +11,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from porter import config, profiles_layer, toolchain
@@ -49,11 +50,45 @@ def runtimes_root():
     return Path(given) if given else None
 
 
+# The config the build in this process was staged with (the CLI sets it when it resolved one): the pack's
+# built_from record reads it back out. Empty = the build runs on main (the tool tree, no overlay).
+CONFIG_APPLIED = 'NX2A_CONFIG_APPLIED'
+
+
+def built_from_record():
+    """The built_from record for the pack this process builds: the config folder the CLI staged the build
+    with, or main. The record is what a later rebuild defaults to and what the game page shows."""
+    folder = os.environ.get(CONFIG_APPLIED, '').strip()
+    if not folder:
+        return {'kind': 'main'}
+    from porter import config_store
+    root = config_store.configs_root()
+    man = config_store.read_manifest(root / folder) if root else {}
+    return {'kind': 'config', 'folder': folder, 'title': man.get('title', folder),
+            'digest': config_store.digest_of(man.get('files', {})), 'at': time.strftime('%Y-%m-%dT%H:%M:%S')}
+
+
 def build_marker(profile_h, no_lsfg):
     """The build fingerprint the runtime was made with: the player interface it speaks, the profile it was
     built from (the game_profile.h's hash — the alias headroom is in there), and the lsfg switch. The app
     compares this against what it expects before it loads the runtime."""
     return {'player_api_revision': PLAYER_API_REVISION, 'profile_h': profile_h or '', 'no_lsfg': bool(no_lsfg)}
+
+
+def build_args(title_id: str, output: Path, jobs=None, dm: Path = None, no_lsfg=False) -> list[str]:
+    """build.py's command line for the rebuilt runtime (Android only: libdmplay.so with the NDK, the app's
+    :play runtime). dm: the engine tree to compile (a config build passes its staged tree)."""
+    dm = dm or DM
+    jobs = jobs or os.cpu_count() or 8
+    ndk, _ = toolchain.find_ndk(config.load())
+    if ndk is None:
+        raise ValueError('The Android compiler is unavailable. Prepare the environment and retry.')
+    args = [sys.executable, str(dm / 'android/build.py'), '--game', title_id,
+            '--ndk', str(ndk), '--out', str(output), '--play', '--release', '--jobs', str(jobs)]
+    if no_lsfg: args.append('--no-lsfg')
+    if not all((dm.parent.parent / 'tools' / 'adrenotools' / name).is_file() for name in HOOKS):
+        args.append('--adrenotools')
+    return args
 
 
 def embed_profile(pack: Path, title_id: str, profile_dir: Path) -> bool:
@@ -93,11 +128,16 @@ class ProfileDrift(ValueError):
     """The pack was built with a profile that no longer exists; the player may choose the profile the game has now."""
 
 
-def profile_candidates(pack, title_id):
+def profile_candidates(pack, title_id, main=False):
     """Where the profile this pack was built with may live: the pack's own copy first (the two tsv files travel
     with the pack, so a rebuild on another device - or after the workspace is gone - finds them), then the build
     workspace's own copies (the headroom copy, the derived one, the provisional one - older packs rely on them
-    until their first successful rebuild writes the pack's copy), then the player's imported profiles."""
+    until their first successful rebuild writes the pack's copy), then the player's imported profiles.
+    main=True (a rebuild that picked no config): the pre-config backup (profile-main/, written by the first
+    config rebuild) outranks the pack's copy — a config rebuild overwrites that copy with the config's tables,
+    and main must compile what it compiled before any config existed."""
+    if main:
+        yield Path(pack) / 'profile-main' / title_id
     yield Path(pack) / 'profile' / title_id
     build = Path(os.environ.get('NX2A_WORK') or tempfile.gettempdir()) / f'{title_id}_build'
     for name in ('profile-mem', 'profile-derived', 'profile'):
@@ -105,28 +145,46 @@ def profile_candidates(pack, title_id):
     yield profiles_layer.layer_dir() / title_id
 
 
-def profile_fingerprint(directory):
+def backup_main_profile(pack, title_id):
+    """配置重建要覆盖 pack 的内嵌档案副本：先把现有副本留底到 profile-main/<tid>（一次性——留的是
+    最后一次 main 构建的表；之后 main 重建用它，与无配置机制时的行为一致）。没有现存副本（这局从
+    配置起步）或已留过都不动；留底失败不挡构建（main 重建退回现有候选）。"""
+    current = Path(pack) / 'profile' / title_id
+    backup = Path(pack) / 'profile-main' / title_id
+    if not current.is_dir() or backup.exists():
+        return
+    try:
+        backup.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(current, backup)
+    except OSError:
+        pass
+
+
+def profile_fingerprint(directory, dm: Path = None):
     """sha256 of the game_profile.h the profile in this folder makes (as the host build makes it), or None when the
-    folder holds no usable profile"""
+    folder holds no usable profile. dm: the engine tree whose game.py generates the header (a config build
+    passes its staged tree)."""
+    dm = dm or DM
     if not (directory / 'game.tsv').is_file() or not (directory / 'android.tsv').is_file(): return None
     with tempfile.TemporaryDirectory(prefix='nx2a_profile_') as t:
         header = Path(t) / 'game_profile.h'
         env = dict(os.environ, DM_GAMES_DIR=str(directory.parent), DM_GAMES_FIRST='1')
-        run = subprocess.run([sys.executable, str(DM / 'games/game.py'), 'header', str(directory), str(header)],
+        run = subprocess.run([sys.executable, str(dm / 'games/game.py'), 'header', str(directory), str(header)],
                              capture_output=True, text=True, errors='replace', env=env)
         if run.returncode or not header.is_file(): return None
         return hashlib.sha256(header.read_bytes()).hexdigest()
 
 
-def find_profile(pack, title_id, expected, allow_drift=False):
+def find_profile(pack, title_id, expected, allow_drift=False, main=False):
     """(the profile to rebuild with, its fingerprint, whether any candidate was there at all)
 
     A pack that recorded no fingerprint (made before the profiles were fingerprinted) cannot be checked: it gets
     the first profile there is, and the fingerprint of that one is recorded when the runtime is rebuilt. The player
-    is told to port the game again if it misbehaves afterwards."""
+    is told to port the game again if it misbehaves afterwards.
+    main=True (no config picked): the pre-config backup outranks the pack's copy (see profile_candidates)."""
     found = False
     first = None
-    for candidate in profile_candidates(pack, title_id):
+    for candidate in profile_candidates(pack, title_id, main=main):
         fingerprint = profile_fingerprint(candidate)
         if fingerprint is None: continue
         found = True
@@ -147,12 +205,13 @@ def find_profile(pack, title_id, expected, allow_drift=False):
 BUILD_TABLE_FILES = ('ue_malloc.tsv', 'fps_locks.tsv')
 
 
-def stage_profile(profile: Path, staged: Path, title_id: str, pack: Path, emit) -> list[str]:
+def stage_profile(profile: Path, staged: Path, title_id: str, pack: Path, emit, main=False) -> list[str]:
     """Copy the whole profile into the build's scratch folder — the fingerprint then hashes exactly
     what the build compiles — and fill any per-build table the profile copy lacks from the other
     candidates: the pack's copy, the build workspace, the player's imported profiles layer. Emits
     the staged file list and returns it; a table that exists nowhere is reported and the rebuild
-    carries on (the wide existing semantics: no new hard failure)."""
+    carries on (the wide existing semantics: no new hard failure). main: the no-config rebuild —
+    its table filling follows the main candidate order (the pre-config backup first)."""
     staged.mkdir(parents=True)
     names = []
     for src in sorted(profile.iterdir()):
@@ -162,7 +221,7 @@ def stage_profile(profile: Path, staged: Path, title_id: str, pack: Path, emit) 
     missing = []
     for name in BUILD_TABLE_FILES:
         if (staged / name).is_file(): continue
-        source = next((c for c in profile_candidates(pack, title_id)
+        source = next((c for c in profile_candidates(pack, title_id, main=main)
                        if c.resolve() != profile.resolve() and (c / name).is_file()), None)
         if source is None:
             missing.append(name); continue
@@ -184,7 +243,7 @@ def stage_profile(profile: Path, staged: Path, title_id: str, pack: Path, emit) 
     return names
 
 
-def rebuild(pack, *, no_lsfg=False, jobs=None, allow_profile_drift=False, emit=print):
+def rebuild(pack, *, no_lsfg=False, jobs=None, allow_profile_drift=False, emit=print, config_dir=None, prestaged=False):
     pack = Path(pack).resolve()
     expected = os.environ.get('NX2A_PLAYER_API_REVISION')
     if expected is not None and expected != str(PLAYER_API_REVISION):
@@ -196,16 +255,41 @@ def rebuild(pack, *, no_lsfg=False, jobs=None, allow_profile_drift=False, emit=p
         raise ValueError('Invalid game identity. Port the game again from its original files.')
     fingerprint = manifest.get('profile_h')
     if not isinstance(fingerprint, str) or not fingerprint: fingerprint = None   # an old pack: trusted, not checked
-    profile, _, found = find_profile(pack, title_id, fingerprint, allow_drift=allow_profile_drift)
-    if profile is None:
-        if not found:
-            raise ValueError('No game profile for this game. Port the game again from its original files.')
-        raise ProfileDrift('The game profile changed since this pack was built.')
-    ndk, _ = toolchain.find_ndk(config.load())
-    if ndk is None:
-        raise ValueError('The Android compiler is unavailable. Prepare the environment and retry.')
+    # A config build compiles a staged copy of the engine tree with the config's overlay laid over it and
+    # reads the profile from the config's profile dir; the tool tree itself is never touched. A main build
+    # is the behaviour this always had. prestaged: the CLI already re-exec'd into the stage (a config that
+    # patches the porter) - DM is the staged tree and no second staging happens.
+    from porter import config_store
     root = Path(os.environ.get('NX2A_WORK') or tempfile.gettempdir()) / 'runtime'
     root.mkdir(parents=True, exist_ok=True)
+    staged_tree = None
+    dm = DM
+    if config_dir is not None:
+        os.environ[CONFIG_APPLIED] = Path(config_dir).name
+        man = config_store.read_manifest(config_dir)
+        if prestaged:
+            emit(f"the rebuild compiles with the config '{man.get('title', Path(config_dir).name)}' "
+                 f"(the staged tree this process was started in)")
+        else:
+            tool = config_store.tool_root()
+            if tool is None:
+                raise ValueError('No code tree is configured (NX2A_REPO).')
+            staged_tree = config_store.stage_for_build(config_dir, tool, root)
+            dm = staged_tree / 'nxnative/dm'
+            emit(f"the rebuild compiles with the config '{man.get('title', Path(config_dir).name)}' "
+                 f"(a staged copy of the engine; the tool tree stays untouched)")
+    profile = None
+    if config_dir is not None:
+        candidate = Path(config_dir) / config_store.PROFILE_DIR / title_id
+        if profile_fingerprint(candidate, dm=dm) is not None:
+            profile = candidate   # the config's own profile wins over the pack's embedded copy
+        backup_main_profile(pack, title_id)   # 覆盖内嵌副本前给 main 留底（激活时的 embed_profile 会盖掉它）
+    if profile is None:
+        profile, _, found = find_profile(pack, title_id, fingerprint, allow_drift=allow_profile_drift, main=config_dir is None)
+        if profile is None:
+            if not found:
+                raise ValueError('No game profile for this game. Port the game again from its original files.')
+            raise ProfileDrift('The game profile changed since this pack was built.')
     stage = None
     activated = False
     try:
@@ -219,18 +303,14 @@ def rebuild(pack, *, no_lsfg=False, jobs=None, allow_profile_drift=False, emit=p
             # stage_profile fills them from the build workspace or the imported profiles layer.
             profile_root = scratch / 'profile'
             staged_profile = profile_root / title_id
-            stage_profile(profile, staged_profile, title_id, pack, emit)
-            chosen = profile_fingerprint(staged_profile)
+            stage_profile(profile, staged_profile, title_id, pack, emit, main=config_dir is None)
+            chosen = profile_fingerprint(staged_profile, dm=dm)
             if fingerprint is not None and chosen != fingerprint:
                 emit('The game profile changed since this pack was built. Rebuilding the runtime with the current profile.')
             output = scratch / 'host'
-            prebuilt = DM.parent.parent / 'tools' / 'adrenotools'
+            prebuilt = dm.parent.parent / 'tools' / 'adrenotools'
             use_prebuilt = all((prebuilt / name).is_file() for name in HOOKS)
-            args = [sys.executable, str(DM / 'android/build.py'), '--game', title_id,
-                    '--ndk', str(ndk), '--out', str(output), '--play', '--release',
-                    '--jobs', str(jobs or os.cpu_count() or 8)]
-            if no_lsfg: args.append('--no-lsfg')
-            if not use_prebuilt: args.append('--adrenotools')
+            args = build_args(title_id, output, jobs, dm=dm, no_lsfg=no_lsfg)
             env = dict(os.environ, DM_GAME=title_id, DM_GAMES_DIR=str(profile_root), DM_GAMES_FIRST='1')
             tc_lib = toolchain.toolchain_lib_dirs()
             if tc_lib: env['LD_LIBRARY_PATH'] = str(tc_lib[0]) + os.pathsep + env.get('LD_LIBRARY_PATH', '')
@@ -282,6 +362,9 @@ def rebuild(pack, *, no_lsfg=False, jobs=None, allow_profile_drift=False, emit=p
                 manifest['profile_h'] = chosen   # the profile this runtime was built from (a pack without one gets it now)
                 manifest.pop('host_front', None)
                 embed_profile(pack, title_id, staged_profile)
+            # what this runtime was built from: the config the CLI staged (or main) - the next rebuild
+            # defaults to it, and the game page shows it
+            manifest['built_from'] = built_from_record()
             pending = stage / 'manifest.json'
             with pending.open('w', encoding='utf-8') as stream:
                 json.dump(manifest, stream, indent=2)
@@ -298,3 +381,5 @@ def rebuild(pack, *, no_lsfg=False, jobs=None, allow_profile_drift=False, emit=p
     finally:
         if stage is not None and not activated:
             shutil.rmtree(stage, ignore_errors=True)
+        if staged_tree is not None:
+            shutil.rmtree(staged_tree, ignore_errors=True)

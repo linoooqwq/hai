@@ -1,5 +1,5 @@
 # The command line (python -m porter …). Every command the GUI uses is here, so a port runs the same headless. Exit codes: 0 done, 1 error, 130 interrupted.
-import argparse, json, os, sys
+import argparse, json, os, sys, time
 from pathlib import Path
 
 
@@ -22,6 +22,7 @@ def _parser():
                     help="the language the device is set to (zh-CN, ko, ...): the pack follows it when the game has it. A wish, not a demand: "
                          "the port never fails for it, and the game's own first language is packed when it does not have it")
     po.add_argument('--app-name', default='', help='the app\'s name on the device (default: the game\'s name)')
+    po.add_argument('--config', default='', help="the build config to port with (a configs/ folder name, or 'main'; default: main)")
     mode = po.add_mutually_exclusive_group()
     mode.add_argument('--app', action='store_true', dest='app',
                       help="the nx2android app's mode (the default): no APK and no install step — the data pack carries the host "
@@ -77,6 +78,9 @@ def _parser():
     po.add_argument('--progress', default='auto', choices=('auto', 'bar', 'lines', 'json', 'off'), help='json: one JSON event per line, for the GUI')
     rt = sub.add_parser('rebuild-runtime', help='rebuild a pack runtime without the original game files')
     rt.add_argument('pack')
+    rt.add_argument('--config', default='',
+                    help="the build config to compile with (a configs/ folder name, or 'main'); "
+                         'default: the config the pack was built from')
     rt.add_argument('--no-lsfg', action='store_true')
     rt.add_argument('--allow-profile-drift', action='store_true',
                     help='rebuild with the profile the game has now even when it is not the one the pack was built with '
@@ -196,6 +200,93 @@ def _with_progress(mode, fn):
         os.environ.update(environ)
 
 
+def _resolve_config(choice, manifest=None):
+    """The config folder a build compiles with, or None for main. choice: '' (the pack's recorded built_from),
+    'main', or a configs/ folder name. A recorded folder that is gone is an error, not a silent fallback."""
+    from porter import config_store
+    root = config_store.configs_root()
+    if not choice and manifest:
+        recorded = manifest.get('built_from') or {}
+        if recorded.get('kind') == 'config':
+            choice = recorded.get('folder', '')
+        else:
+            return None
+    if not choice or choice == 'main':
+        return None
+    if root is None:
+        raise ValueError('No configs folder is configured (NX2A_CONFIGS).')
+    folder = root / choice
+    if not folder.is_dir():
+        raise ValueError(f'The build config is gone: {choice}. Pick another config, or main.')
+    return folder
+
+
+def _staged_reexec(config_dir):
+    """Re-run this very command with the engine tree staged from the config: the whole pipeline (porter.paths
+    reads NX2A_NXNATIVE at import) then works from the staged copy, and the tool tree stays untouched.
+    A config that patches the porter itself runs the STAGED porter: the process chdirs into the stage first,
+    so `-m porter` resolves the package there (the tool tree's porter is never imported)."""
+    import tempfile
+    from porter import config_store
+    from porter.runtime_update import CONFIG_APPLIED
+    tool = config_store.tool_root()
+    if tool is None:
+        raise ValueError('No code tree is configured (NX2A_REPO).')
+    staging = Path(tempfile.mkdtemp(prefix='nx2a-cfgbuild-'))
+    (staging / '.owner').write_text(str(os.getpid()))   # execvpe keeps the pid: the marker names this build
+    stage = config_store.stage_for_build(config_dir, tool, staging)
+    env = dict(os.environ)
+    env['NX2A_NXNATIVE'] = str(stage / 'nxnative')
+    env['NX2A_REPO'] = str(stage)
+    env.setdefault('NX2A_TOOL_TREE', str(tool))   # the real tree, for the drift check in the staged process
+    env['DM_GAMES_DIR'] = str(Path(config_dir) / config_store.PROFILE_DIR)
+    env['DM_GAMES_FIRST'] = '1'
+    env[CONFIG_APPLIED] = Path(config_dir).name
+    env['NX2A_STAGED_TREE'] = str(staging)
+    if config_store.touches_porter(config_dir):
+        os.chdir(stage)   # `-m` resolves porter from the cwd: the config's porter patch takes effect
+    argv = [sys.executable, '-m', 'porter'] + sys.argv[1:]
+    os.execvpe(sys.executable, argv, env)   # the staged process cleans NX2A_STAGED_TREE up at exit
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True   # the pid exists, owned by someone else
+    except OSError:
+        return False
+
+
+def _clean_staged_tree():
+    """The re-exec'd process removes the staged build tree it was started with, and sweeps the stale
+    staging dirs of killed runs. A sibling is stale only when its owner is DEAD (the .owner marker's
+    pid, written before the exec) or ancient with no marker - two builds can overlap (a rebuild beside
+    a port), and an unconditional sweep would kill the other one's live tree.
+    NX2A_STAGED_TREE stays in the environment: cmd_port's re-exec guard reads it - popping it here
+    would re-exec forever, one staged tree per round."""
+    import atexit
+    import shutil
+    staged = os.environ.get('NX2A_STAGED_TREE', '')
+    if staged:
+        atexit.register(shutil.rmtree, staged, True)
+        for stale in Path(staged).parent.glob('nx2a-cfgbuild-*'):
+            if str(stale) == staged:
+                continue
+            try:
+                pid = int((stale / '.owner').read_text().strip())
+            except (ValueError, OSError):
+                pid = 0   # no readable marker: a tree from before the marker, or half-written
+            if pid and _pid_alive(pid):
+                continue   # a live build's tree: not ours to sweep
+            if not pid and time.time() - stale.stat().st_mtime < 2 * 3600:
+                continue   # marker-less but fresh: leave it, the next sweep gets it
+            shutil.rmtree(stale, ignore_errors=True)
+
+
 def cmd_port(a):
     from porter import pipeline
     offset = a.vercode_offset
@@ -203,6 +294,12 @@ def cmd_port(a):
         env = os.environ.get('NX2A_VERCODE_OFFSET', '').strip() or '0'
         try: offset = int(env)
         except ValueError: print(f'NX2A_VERCODE_OFFSET is not a number: {env}', file=sys.stderr); return 2
+    if getattr(a, 'config', '') and not os.environ.get('NX2A_STAGED_TREE'):
+        try:
+            folder = _resolve_config(a.config)
+            if folder is not None: _staged_reexec(folder)
+        except ValueError as e:
+            print(f'[RED] {e}', file=sys.stderr); return 2
     if (a.romfs_at is not None or a.romfs_push) and not a.install: print('--romfs-at and --romfs-push are install options: add --install, or run porter install after the port', file=sys.stderr); return 2
     from porter import install
     from porter.upstream import BuildError
@@ -213,13 +310,45 @@ def cmd_port(a):
 
 
 def cmd_rebuild_runtime(a):
-    from porter.runtime_update import ProfileDrift, rebuild
+    from porter import config_store
+    from porter.runtime_update import CONFIG_APPLIED, ProfileDrift, rebuild
     def emit(message):
         if a.progress == 'json': print(json.dumps({'ev': 'say', 'msg': message}), flush=True)
         else: print(message, flush=True)
     try:
+        manifest = json.loads((Path(a.pack) / 'nx2a-data.json').read_text(encoding='utf-8'))
+        config_dir = _resolve_config(getattr(a, 'config', ''), manifest)
+        prestaged = bool(os.environ.get('NX2A_STAGED_TREE'))
+        if config_dir is not None and not prestaged and config_store.touches_porter(config_dir):
+            # the config patches the porter: the rebuild must run the staged porter too, so it goes
+            # through the same re-exec as a port (never returns)
+            _staged_reexec(config_dir)
+        if config_dir is not None:
+            os.environ[CONFIG_APPLIED] = config_dir.name
+            recorded = (manifest.get('built_from') or {}).get('digest', '')
+            if recorded and recorded != config_store.config_digest(config_dir):
+                emit('the config changed since this pack was built: rebuilding with its current content')
+            tool = config_store.tool_root()
+            if prestaged:
+                # the re-exec replaced NX2A_REPO with the stage: the real tree rides in NX2A_TOOL_TREE,
+                # so the drift hint works here too (a porter-patching config re-execs before the check below)
+                given = os.environ.get('NX2A_TOOL_TREE', '').strip()
+                tool = Path(given) if given else None
+            if tool is not None:
+                moved = config_store.drift(config_dir, tool)
+                if moved:
+                    emit(f'[RED] the code update touched files this config patches ({", ".join(moved)}): '
+                         'the config may no longer fit - consider fixing the game again')
+                gone = config_store.drift_deleted(config_dir, tool)
+                if gone:
+                    # the overlay would lay these files back into a tree that deleted them on purpose:
+                    # a zombie revival, not a build - refuse (rebuild with main, or fix the game again)
+                    emit(f'[RED] the new code deleted files this config brings back ({", ".join(gone)}): '
+                         'rebuilding with it would revive them - refused. Rebuild with main, or fix the game again')
+                    raise SystemExit(2)
         if a.progress == 'json': print(json.dumps({'ev': 'stage', 'k': 1, 'n': 1, 'name': 'Update runtime'}), flush=True)
-        result = rebuild(a.pack, no_lsfg=a.no_lsfg, jobs=a.jobs, allow_profile_drift=a.allow_profile_drift, emit=emit)
+        result = rebuild(a.pack, no_lsfg=a.no_lsfg, jobs=a.jobs, allow_profile_drift=a.allow_profile_drift, emit=emit,
+                         config_dir=config_dir, prestaged=prestaged)
         if a.progress == 'json': print(json.dumps({'ev': 'result', **result}), flush=True)
         else: emit('Runtime updated: ' + result['data'])
         return 0
@@ -338,5 +467,6 @@ def cmd_driver(a):   # porter driver and porter host: the installed APK rebuilt 
 
 def main(argv):
     if hasattr(sys.stdout, 'reconfigure'): sys.stdout.reconfigure(encoding='utf-8', errors='replace')   # game names and progress bars on a Windows console
+    _clean_staged_tree()
     a = _parser().parse_args(argv)
     return {'doctor': cmd_doctor, 'profiles': cmd_profiles, 'inspect': cmd_inspect, 'port': cmd_port, 'rebuild-runtime': cmd_rebuild_runtime, 'install': cmd_install, 'devices': cmd_devices, 'tools': cmd_tools, 'config': cmd_config, 'saves': cmd_saves, 'driver': cmd_driver, 'host': cmd_driver}[a.cmd](a)

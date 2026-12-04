@@ -69,7 +69,7 @@ enum class GameProfileStatus {
 /** Reads what a game file holds. The app's own reading of it is the porter's. */
 interface GameInspector {
     /** What the file holds and whether it can be ported; null when the file could not be read at all. */
-    suspend fun inspect(gameFile: String, keys: String): GameInfo?
+    suspend fun inspect(gameFile: String, keys: String, config: String = ""): GameInfo?
 }
 
 /**

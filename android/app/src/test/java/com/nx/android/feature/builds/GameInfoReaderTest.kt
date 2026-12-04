@@ -72,7 +72,7 @@ class GameInfoReaderTest {
         val answers = HashMap<String, GameInfo?>()
         val gates = HashMap<String, CompletableDeferred<GameInfo?>>()
 
-        override suspend fun inspect(gameFile: String, keys: String): GameInfo? {
+        override suspend fun inspect(gameFile: String, keys: String, config: String = ""): GameInfo? {
             calls += gameFile
             gates[gameFile]?.let { return it.await() }
             return answers[gameFile]

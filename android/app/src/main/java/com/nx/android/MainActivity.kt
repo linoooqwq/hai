@@ -199,7 +199,8 @@ class MainActivity : ComponentActivity() {
                 padCenterOpen = padCenterOpen, onPadCenter = { padCenterOpen = it },
                 agentFullOpen = agentFullOpen, onAgentFull = { agentFullOpen = it },
                 crash = crash, onCrashHandled = { crash = null },
-                onExportGamespec = { titleId -> exportGamespec(titleId) })
+                onExportGamespec = { titleId -> exportGamespec(titleId) },
+                onExportBuildCore = { titleId, config -> exportBuildCore(titleId, config) })
         }
         // The chat page is portrait: while it is open the screen turns; closed, the sensor landscape lock
         // returns. orientation sits in the manifest's configChanges, so this only re-lays the tree out —
@@ -243,7 +244,8 @@ class MainActivity : ComponentActivity() {
                 val packDir = library.packDirOf(file)?.absolutePath
                 PortService.start(this, file.absolutePath, prefs.keys,
                                   cfg.touch, cfg.fps60, cfg.experimental, cfg.aliasHeadroom,
-                                  cfg.sharedFont, firmwareRepo.folder ?: "", cfg.mtReplay, packDir)
+                                  cfg.sharedFont, firmwareRepo.folder ?: "", cfg.mtReplay, packDir,
+                                  cfg.buildCore)
             } else {
                 toast(locale.str(R.string.builds_needs_storage)); askStorage()
             }
@@ -256,8 +258,8 @@ class MainActivity : ComponentActivity() {
             if (ported == null) toast(locale.str(R.string.lib_artifact_missing))
             else runGate(ported.pack, ported.name)
         },
-        // 闪退之后的「重新构建」：重建运行库再进一次游戏（门还是那一扇）
-        onRunRebuild = { pack, name -> runGate(pack, name, rebuild = true) },
+        // 闪退之后的「重新构建」：重建运行库再进一次游戏（门还是那一扇）；config 是点名要用的构建核心
+        onRunRebuild = { pack, name, config -> runGate(pack, name, rebuild = true, config = config) },
         onSendToDesktop = { e ->
             val ported = e.pack
             if (ported == null) toast(locale.str(R.string.lib_artifact_missing))
@@ -398,8 +400,9 @@ class MainActivity : ComponentActivity() {
      * 同一个游戏从哪个入口进来结果都一样。
      *
      * @param rebuild 重建运行库再开（闪退后的「重新构建」）：门还是那一扇，只是游戏页多了一件差事
+     * @param config 点名要用的构建核心（"" = 沿用包记录）
      */
-    private fun runGate(pack: File, name: String, rebuild: Boolean = false) {
+    private fun runGate(pack: File, name: String, rebuild: Boolean = false, config: String = "") {
         LibraryFileScanner.portFromPack(pack)?.let { ported ->
             when (LibraryLogic.launchDecision(player.processAlive(this), player.currentTitleId(), ported.titleId)) {
                 // 跑的正是这一个：带回前台，不重启
@@ -411,7 +414,7 @@ class MainActivity : ComponentActivity() {
                           else locale.str(R.string.lib_game_still_running, player.currentName()))
                 }
                 // 没有游戏在跑：全新启动
-                LaunchDecision.START -> launchStart(ported, name, rebuild)
+                LaunchDecision.START -> launchStart(ported, name, rebuild, config)
             }
         } ?: toast(locale.str(R.string.main_cannot_run_not_a_pack, pack.name))
     }
@@ -450,14 +453,14 @@ class MainActivity : ComponentActivity() {
      * 门放行的 START：占用检查（构建占用着流水线）→ 账本标记（fail-safe 断言住在这里）→ 把包交给
      * 游戏页。宿主的指纹检查与运行库重建都发生在游戏页自己的 prepare 里（旧版宿主在那儿就地重建）。
      */
-    private fun launchStart(ported: Ported, name: String, rebuild: Boolean = false) {
+    private fun launchStart(ported: Ported, name: String, rebuild: Boolean = false, config: String = "") {
         if (port.running) {
             toast(locale.str(R.string.runtime_busy))
             return
         }
         prefs.put(PrefsStore.PLAYER_LAST_START, System.currentTimeMillis().toString())
         player.markLaunched(ported.titleId, name)   // 冷启动读回的身份（进程活着时它就是答案）
-        Player.run(this, ported, name, rebuild) { ok ->
+        Player.run(this, ported, name, rebuild, config) { ok ->
             if (!ok) toast(locale.str(R.string.main_cannot_run_no_host, ported.pack.name) + "\n" + locale.str(R.string.runtime_play_failed))
         }
     }
@@ -695,6 +698,20 @@ class MainActivity : ComponentActivity() {
     fun versionName(): String = AppVersion.of(this).ifEmpty { "?" }
 
     fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+
+    /** 导出这局用的构建包（配置档案包）：打包器在环境里跑，zip 放进下载目录，再把玩家送到提 issue 的页面 */
+    private fun exportBuildCore(titleId: String, configFolder: String) {
+        lifecycleScope.launch {
+            exporter.exportBuildCore(this@MainActivity, titleId, configFolder)
+                .onSuccess { target ->
+                    toast(locale.str(R.string.lib_fix_package_exported, target.name))
+                    openGamespecIssue(this@MainActivity)
+                }
+                .onFailure {
+                    toast(locale.str(R.string.lib_fix_package_export_failed, it.message.orEmpty()))
+                }
+        }
+    }
 
     /**
      * 导出一局的攻关档案：打包器在环境里跑，zip 放进下载目录，再把玩家送到提 issue 的页面。

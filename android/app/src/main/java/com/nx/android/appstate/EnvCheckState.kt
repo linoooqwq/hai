@@ -178,6 +178,7 @@ class EnvCheckState @Inject constructor(
 
     /** Reads the facts again */
     fun refresh() {
+        seedEdgeConfig()
         envReady = env.ready
         keysPath = prefs.keys
         keysOk = keysPath.isNotBlank() && File(keysPath).isFile()
@@ -187,6 +188,38 @@ class EnvCheckState @Inject constructor(
         readExpectedProfiles()
         readProfiles()
         refreshPhantom()
+    }
+
+    /**
+     * The edge config the app ships, seeded into files/configs (the build core picker's global entry).
+     *
+     * The edge config is the release's own and cannot be deleted in the app, so the shipped manifest's
+     * digest decides (the rules live in Configs.seedEdge): a device copy with a different digest is
+     * replaced without asking - an app update brings a new edge; the same digest is left alone, one
+     * manifest read per refresh. A broken local manifest counts as absent and is seeded over. Nothing
+     * happens at all when the app carries no edge config (a checkout without the refs builds without it).
+     */
+    private fun seedEdgeConfig() {
+        val root = "configs/edge"
+        val files = mutableListOf<String>()
+        collectAssetFiles(root, "", files)
+        if (files.isEmpty()) return
+        runCatching {
+            com.nx.android.data.Configs.seedEdge(paths.configs, files) { rel ->
+                runCatching { app.assets.open("$root/$rel").use { it.readBytes() } }.getOrNull()
+            }
+        }
+    }
+
+    /** Every file under an assets folder, recursively, as paths relative to it (AssetSeedSource's walk) */
+    private fun collectAssetFiles(folder: String, prefix: String, into: MutableList<String>) {
+        val entries = app.assets.list(folder) ?: return
+        for (entry in entries) {
+            val path = "$folder/$entry"
+            val relative = if (prefix.isEmpty()) entry else "$prefix/$entry"
+            val children = app.assets.list(path)
+            if (children.isNullOrEmpty()) into += relative else collectAssetFiles(path, relative, into)
+        }
     }
 
     /**

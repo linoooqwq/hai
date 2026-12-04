@@ -70,6 +70,7 @@ import com.nx.android.data.AppLocale
 import com.nx.android.data.AppLog
 import com.nx.android.data.CheatRepo
 import com.nx.android.data.CheatSettings
+import com.nx.android.data.Configs
 import com.nx.android.data.FrameGenSettings
 import com.nx.android.data.GameLog
 import com.nx.android.data.Gamespec
@@ -88,6 +89,7 @@ import com.nx.android.data.hasGyroscope
 import com.nx.android.data.library.LibraryFileScanner
 import com.nx.android.data.playback.PackEnvStore
 import com.nx.android.domain.RuntimeBuildMarker
+import com.nx.android.domain.PortablePack
 import com.nx.android.game.GameActivity.Companion.prepareScope
 import com.nx.android.game.hud.HudField
 import com.nx.android.game.hud.HudOverlay
@@ -155,6 +157,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         const val EXTRA_TITLE_ID = "title_id"  // keeps the saves, the temp and the log apart per game
         const val EXTRA_NAME = "name"
         const val EXTRA_REBUILD = "rebuild"    // the runtime is rebuilt first, whatever it looks like now
+        const val EXTRA_CONFIG = "config"      // which build core the rebuild compiles with (a configs/ folder; absent = the pack's own record)
 
         /** a start already happened in this process: a recreated activity takes the running game's window over */
         @Volatile var hostRunning = false
@@ -209,6 +212,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     private var packName: String = ""
     /** 这次进来是要重建运行库的（游戏闪退后玩家点的「重新构建」）：目录里那份对不上也不将就，重编一次 */
     private var forceRebuild = false
+    private var configChoice = ""   // 这次重建点名要用的构建核心（"" = 沿用包记录）
 
     /** 玩家在处理哪一局：助手据此知道这局是哪一局、运行参数是什么 */
     private fun gamePageState(): PageState {
@@ -388,6 +392,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         packTitleId = intent.getStringExtra(EXTRA_TITLE_ID)?.ifEmpty { null }
         packName = intent.getStringExtra(EXTRA_NAME) ?: ""
         forceRebuild = intent.getBooleanExtra(EXTRA_REBUILD, false)
+        configChoice = intent.getStringExtra(EXTRA_CONFIG).orEmpty()
         immersive()
         drawOverCutout()
         if (hostRunning) { installGameUi(); setupExternalDisplay(); return }   // a recreation (the system rebuilt the activity): the running game takes the new window in surfaceCreated
@@ -503,6 +508,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                         packTitleId.orEmpty(),
                         Gamespec.LAUNCH_FAILED,
                         outcome.reason,
+                        config = packPath?.let { PortablePack.configOf(File(it)) }.orEmpty(),
                     )
                 }
             }
@@ -565,6 +571,24 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
      * 它属于这个游戏，游戏详情抽屉的日志包会把它一起带走。
      */
     private suspend fun rebuild(pack: File): PrepareOutcome? {
+        // 自动重建（没点名配置）沿用包记录：记录的配置已被删除时不能跟着启动失败——
+        // 显式回落 main，并在这一局的档案里留一句（为什么这局用了 main）
+        var effectiveConfig = configChoice
+        if (effectiveConfig.isBlank()) {
+            val built = Configs.builtFrom(pack)
+            if (built.kind == "config" && built.folder.isNotEmpty() &&
+                !File(paths.configs, built.folder).isDirectory
+            ) {
+                effectiveConfig = "main"
+                Gamespec.appendEvent(
+                    paths.nxHome,
+                    packTitleId.orEmpty(),
+                    Gamespec.REBUILD,
+                    "recorded build core is gone, falling back to main: ${built.folder}",
+                    config = "main",
+                )
+            }
+        }
         val writer = try {
             val log = File(pack, GameLog.REBUILD_FILE)
             log.writeText("")
@@ -572,7 +596,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         } catch (e: Exception) {
             null
         }
-        val result = compiler.rebuild(pack.absolutePath) { line ->
+        val result = compiler.rebuild(pack.absolutePath, config = effectiveConfig) { line ->
             prepareStep = line
             try {
                 writer?.write(line + "\n")
@@ -587,6 +611,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
             packTitleId.orEmpty(),
             Gamespec.REBUILD,
             if (result.success) "runtime rebuild done" else "runtime rebuild failed: ${result.reason}",
+            config = packPath?.let { PortablePack.configOf(File(it)) }.orEmpty(),
         )
         if (!result.success) return PrepareOutcome(reason = result.reason)
         return null
@@ -607,6 +632,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                 packTitleId.orEmpty(),
                 Gamespec.LAUNCH_FAILED,
                 prepareReason,
+                config = packPath?.let { PortablePack.configOf(File(it)) }.orEmpty(),
             )
             return
         }

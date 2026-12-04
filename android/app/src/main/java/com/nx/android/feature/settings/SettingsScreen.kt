@@ -102,6 +102,7 @@ enum class SettingsSection(@StringRes val title: Int) {
     STORAGE(R.string.set_section_storage),
     DRIVERS(R.string.driver_section),
     DISPLAY(R.string.set_section_display),
+    BUILD_CORES(R.string.set_section_build_cores),
     AGENT(R.string.set_section_agent),
     ABOUT(R.string.set_section_about),
 }
@@ -112,7 +113,7 @@ fun SettingsScreen(ob: OnboardingState, build: EnvBuildState, drivers: List<Driv
                    actions: AppActions, onRequest: (PickerRequest) -> Unit,
                    onDrivers: () -> Unit,
                    section: SettingsSection, onSelectSection: (SettingsSection) -> Unit,
-                   onClose: () -> Unit, navActive: Boolean = false) {
+                   onClose: () -> Unit, onOpenCommunity: () -> Unit = {}, navActive: Boolean = false) {
     val scroll = rememberPageScroll()
     LaunchedEffect(section) { scroll.scrollTo(0) }
     BackHandler { onClose() }
@@ -157,6 +158,7 @@ fun SettingsScreen(ob: OnboardingState, build: EnvBuildState, drivers: List<Driv
                         SettingsSection.STORAGE -> StorageSection(storageViewModel)
                         SettingsSection.DRIVERS -> DriversSection(drivers, driverRepository, actions, onRequest, onDrivers)
                         SettingsSection.DISPLAY -> DisplaySection(actions, onRequest)
+                        SettingsSection.BUILD_CORES -> BuildCoresSection(onOpenCommunity = onOpenCommunity)
                         SettingsSection.AGENT -> AgentSettingsSection(agentViewModel)
                         SettingsSection.ABOUT -> AboutSection(ob, update, actions)
                     }
