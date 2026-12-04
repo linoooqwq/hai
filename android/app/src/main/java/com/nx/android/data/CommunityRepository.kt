@@ -124,6 +124,7 @@ class CommunityRepository @Inject constructor(paths: AppPaths) {
                 ?.map { it.name.uppercase() }
                 ?.filter { it.matches(Regex("^[0-9A-F]{16}$")) }
                 ?.toSet()
+                .orEmpty()
         }.getOrDefault(emptySet())
 
     private fun readCache(): Pair<Long, List<CommunityPackages.Game>>? {
