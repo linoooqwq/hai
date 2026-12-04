@@ -12,7 +12,9 @@ def _parser():
     p.add_argument('package', nargs='?', help='the profiles package to import (a zip of the game profile folders), with "import"')
     i = sub.add_parser('inspect', help='what a game holds and whether it can be ported'); i.add_argument('folder', help="the game's folder, or one dump file (a merged NSP / XCI carries the base game, update and DLC)"); i.add_argument('--json', action='store_true')
     i.add_argument('-k', '--keys', help='prod.keys (default: the configured one): reads the title ID of a dump with no [title ID] in its name')
-    po = sub.add_parser('port', help='make the data pack (the phone app runs the game)')
+    po = sub.add_parser('port', help='make the data pack (the phone app runs the game)', allow_abbrev=False)
+    # allow_abbrev=False: --app must not read as an abbreviation of --app-name (the app mode is the default;
+    # a port died on it with "argument --app-name: expected one argument", exit 2).
     po.add_argument('folder', help="the game's folder, or one dump file: its base game NSP / XCI / NSZ / XCZ, updates and DLC (a merged NSP / XCI carries them all)")
     po.add_argument('-k', '--keys', help='prod.keys (default: the configured one)')
     po.add_argument('-o', '--out', help='folder for the data pack (default: the game folder)')

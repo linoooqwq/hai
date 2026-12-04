@@ -66,7 +66,10 @@ class PortRunner(
                      experimental: Boolean, aliasHeadroom: Int, noLsfg: Boolean,
                      sharedFont: String = "", firmware: String = "", mtReplay: Boolean = false,
                      deviceLanguage: String = "", buildCore: String = ""): List<String> {
-            val args = mutableListOf("-m", "porter", "port", gameFile, "-k", keys, "--progress", "json", "--app")
+            val args = mutableListOf("-m", "porter", "port", gameFile, "-k", keys, "--progress", "json")
+            // No --app on the command line: app mode is the porter's default (po.set_defaults(app=True)), and
+            // passing --app collides with --app-name — argparse reads it as the name option and fails with
+            // "argument --app-name: expected one argument" (a port died on it, exit 2).
             if (touch) args += "--touch"
             if (fps60) args += "--fps60"
             if (experimental) args += "--experimental"

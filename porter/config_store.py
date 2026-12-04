@@ -271,6 +271,48 @@ def unknown_bases(folder: Path) -> list:
     return [rel for rel, ref in man.get('base_refs', {}).items() if ref.get('state') == 'unknown']
 
 
+def _layer_edge_base(folder: Path, stage: Path) -> None:
+    """Lay the edge core under a config recorded against it, before the config's own overlay.
+
+    A community config is recorded against the trunk base (base_code_version 0.4.1@7f7871ab), but the
+    stage starts from the local tool tree (alpha02). A trunk overlay tool then calls a trunk-only helper
+    the alpha02 tree does not have — Brotato's trunk shader_split.py calls uepak.shader_archive_sources,
+    which alpha02's uepak.py lacks — and the build dies at shader split. When the config's base matches
+    the edge config's base, the edge overlay goes down first, so the trunk files land on trunk files and
+    the config's own overlay still wins on conflict. A config recorded against another base, an
+    uninstalled edge, or the edge config itself is left alone.
+    """
+    man = read_manifest(folder)
+    base = (man.get('base_code_version') or '').strip()
+    if not base:
+        return
+    root = configs_root()
+    if root is None:
+        return
+    edge = root / 'edge'
+    if not edge.is_dir():
+        return
+    try:
+        if edge.resolve() == Path(folder).resolve():
+            return
+    except OSError:
+        return
+    edge_man = read_manifest(edge)
+    if (edge_man.get('base_code_version') or '').strip() != base:
+        return
+    for rel in content_files(edge):
+        if not rel.startswith(OVERLAY_DIR + '/'):
+            continue
+        inner = rel[len(OVERLAY_DIR) + 1:]
+        target = overlay_target(inner)
+        if target is None:
+            continue
+        src = edge / rel
+        dst = stage / target
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+
+
 def stage_for_build(folder: Path, tool: Path, staging_parent: Path) -> Path:
     """A build tree with the config applied: a copy of the code (nxnative/ with the config's overlay laid over
     it, plus porter/ so a pipeline re-exec runs from the stage) with the heavy read-only prebuilts (tools/,
@@ -309,6 +351,7 @@ def stage_for_build(folder: Path, tool: Path, staging_parent: Path) -> Path:
             os.symlink(src, stage / name)
         except OSError:
             shutil.copytree(src, stage / name, ignore=names_only)
+    _layer_edge_base(folder, stage)
     for rel in content_files(folder):
         if not rel.startswith(OVERLAY_DIR + '/'):
             continue
