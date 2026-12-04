@@ -77,6 +77,10 @@ int dm_guest_as_contains(uintptr_t a);
 // hle_hid.c provides the real one (the keys held now, for the key-press conditionals); a trunk HID
 // has none (the cheats engine is gone there), so this weak fallback keeps the link: no key is ever held.
 __attribute__((weak)) uint64_t dm_cheats_keys(void) { return 0; }
+// front_android.c (trunk) provides the real one (the App shell's document picker for importing
+// Lossless); the alpha02 front has none and the trunk front is excluded from the edge overlay, so
+// this weak fallback keeps the link: the frame-gen import item stays unavailable.
+__attribute__((weak)) int dm_menu_lossless_import_available(void) { return 0; }
 static void states_write(void);  // the toggles file beside the cheat file (below)
 
 // ---------- the instruction decoder ----------
