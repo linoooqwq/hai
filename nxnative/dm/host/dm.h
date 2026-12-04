@@ -63,6 +63,7 @@ typedef struct {
     uint64_t image_size, file_image_len, patch_len;   // only with the patch area before the base: whole image (with bss and key page), length of the image part of the file, patch area length
     char build_id[33];         // First 16 bytes of the NSO build ID (hex); empty for older build outputs
     unsigned key_idx[4];       // key page index of each thread slot (K18, KTLS, KTLR, KGATE)
+    int32_t *tpbase; unsigned ntpbase;   // DM_TSD_LINUX: patch offsets of every site's tp-base ADDI; the loader bakes the IE-TLS slot offset into the imm12. Signed: a FAR module's patch area sits before the base (patch_off < 0), so its sites have negative offsets -- as uint32_t the first site of TMNT's 145 MB main read at base + 0xFE000008 and crashed the host at load
     const Elf64_Dyn *dyn;
     const Elf64_Sym *symtab;
     const char *strtab;
