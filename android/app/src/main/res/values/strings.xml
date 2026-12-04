@@ -3,6 +3,36 @@
     <string name="app_name" translatable="false">nx2androidX</string>
     <string name="app_tab_library">Library</string>
     <string name="app_tab_builds">Builds</string>
+    <string name="app_tab_community">Community</string>
+    <!-- The community page: browse and download the config packages, imported as game profiles -->
+    <string name="community_search_hint">Search name / title ID…</string>
+    <string name="community_count">%1$d packs</string>
+    <string name="community_refresh">Refresh the list</string>
+    <string name="community_loading">Fetching the list…</string>
+    <string name="community_offline">Offline: showing the last fetched list</string>
+    <string name="community_load_failed">The list could not be fetched. Check the network and retry.</string>
+    <string name="community_retry">Retry</string>
+    <string name="community_no_match">No games match the search</string>
+    <string name="community_route_title">Choose a download route</string>
+    <string name="community_route_auto">Auto</string>
+    <string name="community_route_auto_hint">Direct first, the proxies when it fails</string>
+    <string name="community_route_direct">Direct</string>
+    <string name="community_download">Download</string>
+    <string name="community_imported">Imported</string>
+    <string name="community_go_builds">Pick it on the Builds page</string>
+    <string name="community_import_rejected">The package was refused: %1$s</string>
+    <string name="community_download_failed">The download failed: %1$s</string>
+    <string name="community_not_a_profile">This pack only patches the engine, it holds no game profile</string>
+    <string name="community_status_verified">verified</string>
+    <string name="community_status_compile_verified">compile-verified</string>
+    <string name="community_status_pending">pending</string>
+    <string name="community_source_user">User submission</string>
+    <string name="community_base">base %1$s</string>
+    <string name="community_kind_profile">Profile</string>
+    <string name="community_kind_mixed">Profile + engine patch</string>
+    <string name="community_kind_engine">Engine patch only</string>
+    <string name="community_kind_mixed_note">Only the profile imports; the engine patch is skipped</string>
+    <string name="community_redownload">Download again</string>
     <string name="app_tab_settings">Settings</string>
     <string name="app_storage_permission_needed">Storage permission needed</string>
     <string name="app_storage_permission_picker">The built-in file manager needs the \"All files access\" permission to list game files.</string>

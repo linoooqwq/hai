@@ -2,6 +2,36 @@
 <resources>
     <string name="app_tab_library">游戏库</string>
     <string name="app_tab_builds">构建</string>
+    <string name="app_tab_community">社区</string>
+    <!-- 社区页：浏览下载别人修好的包，档案部分按游戏档案导入 -->
+    <string name="community_search_hint">搜名字 / 游戏 ID…</string>
+    <string name="community_count">%1$d 个包</string>
+    <string name="community_refresh">刷新列表</string>
+    <string name="community_loading">正在拉取列表…</string>
+    <string name="community_offline">离线：显示上次拉到的列表</string>
+    <string name="community_load_failed">列表拉取失败，检查网络后重试。</string>
+    <string name="community_retry">重试</string>
+    <string name="community_no_match">没有匹配的游戏</string>
+    <string name="community_route_title">选择下载线路</string>
+    <string name="community_route_auto">自动</string>
+    <string name="community_route_auto_hint">先直连，失败再走代理</string>
+    <string name="community_route_direct">直连</string>
+    <string name="community_download">下载</string>
+    <string name="community_imported">已导入</string>
+    <string name="community_go_builds">去构建页选用</string>
+    <string name="community_import_rejected">这个包被拒了：%1$s</string>
+    <string name="community_download_failed">下载失败：%1$s</string>
+    <string name="community_not_a_profile">这个包只改引擎，没有游戏档案</string>
+    <string name="community_status_verified">已验证</string>
+    <string name="community_status_compile_verified">编译通过</string>
+    <string name="community_status_pending">待验证</string>
+    <string name="community_source_user">玩家投稿</string>
+    <string name="community_base">基于 %1$s</string>
+    <string name="community_kind_profile">档案</string>
+    <string name="community_kind_mixed">档案 + 引擎补丁</string>
+    <string name="community_kind_engine">仅引擎补丁</string>
+    <string name="community_kind_mixed_note">只导档案，引擎补丁不会导入</string>
+    <string name="community_redownload">重新下载</string>
     <string name="app_tab_settings">设置</string>
     <string name="app_storage_permission_needed">需要存储权限</string>
     <string name="app_storage_permission_picker">内置文件管理器需要「所有文件访问」权限才能列出游戏文件。</string>

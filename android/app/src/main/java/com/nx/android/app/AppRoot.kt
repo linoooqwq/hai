@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.HelpOutline
 import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SportsEsports
@@ -106,6 +107,7 @@ import com.nx.android.agent.ui.AgentScreen
 import com.nx.android.feature.builds.BuildsRoute
 import com.nx.android.feature.builds.SupportedGamesOverlay
 import com.nx.android.feature.builds.BuildsViewModel
+import com.nx.android.feature.community.CommunityRoute
 import com.nx.android.feature.drivers.DriverRoute
 import com.nx.android.feature.environment.EnvBuildDialog
 import com.nx.android.feature.environment.EnvBuildViewModel
@@ -155,6 +157,7 @@ import java.util.Locale
 enum class Tab(@StringRes val label: Int, val icon: ImageVector) {
     LIBRARY(R.string.app_tab_library, Icons.Filled.SportsEsports),
     BUILDS(R.string.app_tab_builds, Icons.Filled.Inventory2),
+    COMMUNITY(R.string.app_tab_community, Icons.Filled.Public),
 }
 
 /**
@@ -558,8 +561,8 @@ fun MainScreen(
     // 肩键切页签：页签的状态在这一层，所以切页也在这里做（浮层开着时不切）。
     OnNavKey(enabled = navHost == NavHost.LIBRARY) { key ->
         when (key) {
-            NavKey.TabLeft -> tab = Tab.LIBRARY.ordinal
-            NavKey.TabRight -> tab = Tab.BUILDS.ordinal
+            NavKey.TabLeft -> tab = (tab + Tab.entries.size - 1) % Tab.entries.size
+            NavKey.TabRight -> tab = (tab + 1) % Tab.entries.size
             else -> {}
         }
     }
@@ -643,6 +646,11 @@ fun MainScreen(
                         onOpenGameList = { gameListOpen = true },
                         onOpenAgent = { agentPanelOpen = true },
                         agentVisible = agentReady,
+                    )
+
+                    Tab.COMMUNITY -> CommunityRoute(
+                        onGoBuilds = { tab = Tab.BUILDS.ordinal },
+                        onImportProfiles = actions.onImportProfiles,
                     )
                 }
             }
@@ -764,6 +772,7 @@ fun MainScreen(
             val state = when (Tab.entries[tab]) {
                 Tab.LIBRARY -> PageState("library", hero?.titleId.orEmpty(), hero?.label.orEmpty(), facts)
                 Tab.BUILDS -> PageState("builds", buildGame?.titleId.orEmpty(), buildGame?.name.orEmpty(), facts)
+                Tab.COMMUNITY -> PageState("community", "", "", facts)
             }
             pageState.setMain(state)
         }
