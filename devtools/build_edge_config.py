@@ -90,6 +90,12 @@ OVERLAY_ROOTS = ('nxnative/', 'porter/')
 #   dm_cheats_init, hle_nvn.c no longer calls dm_cheats_present); keeping the alpha02 files keeps
 #   cheats loading and running per frame
 # - revision-gate: the trunk's porter/revision.py has no PLAYER_API_REVISION line; the app enforces 8
+# - porter-incompatible: every porter/ path (not just revision.py). The trunk's porter is a different
+#   CLI: its `port` has no --config and no --language-preferred, and its config_store.py has none of
+#   the fork's staged-build work. A staged build re-execs into the overlay's porter, so carrying any
+#   porter/ file makes the build die at argparse with exit 2 before any business runs (Reverie,
+#   2026-12-05). The staged build must keep the fork's porter, so the overlay carries engine code
+#   only (nxnative/). Enforced by is_excluded(), not by listing every porter file here.
 # - cheats-prototypes: the trunk's dm/host/dm.h dropped the dm_cheats_* declarations; the kept
 #   jni_android.c calls them, and the build has -Werror=implicit-function-declaration, so the
 #   alpha02 header stays (the trunk's additions there are DM_TSD_LINUX-guarded: inert on Android)
@@ -187,6 +193,13 @@ _EXCLUDE_REASON_PREFIXES = (
     (('nxnative/dm/linux/',), 'linux-front-end'),
     (('nxnative/dm/host/main.c', 'nxnative/dm/gfx/nvn/hle_nvn.c'), 'cheats-hooks'),
     (('porter/revision.py',), 'revision-gate'),
+    # porter-incompatible: the trunk's porter is a different CLI (its `port` has no --config and no
+    # --language-preferred, and its config_store.py has none of the fork's staged-build work), so a
+    # staged build that re-execs into the overlay's porter dies at argparse with exit 2 before any
+    # business runs (Reverie, 2026-12-05). The staged build must keep the fork's porter: the overlay
+    # carries engine code only (nxnative/), never porter/. porter/revision.py keeps its own
+    # revision-gate reason above (it is matched first).
+    (('porter/',), 'porter-incompatible'),
     (('nxnative/dm/host/dm.h',), 'cheats-prototypes'),
     (('nxnative/dm/settings.tsv',), 'settings-allowlist'),
     (('nxnative/AGENTS.md', 'nxnative/dm/games/README.md',
@@ -200,6 +213,12 @@ def exclude_reason(path: str) -> str:
         if any(path == p or path.startswith(p) for p in prefixes):
             return reason
     return ''
+
+
+def is_excluded(path: str, exclude: frozenset) -> bool:
+    """The path stays at the base: in the curated set, or under porter/ (the trunk's porter is a
+    different CLI and must never ride the overlay - see porter-incompatible above)"""
+    return path in exclude or path.startswith('porter/')
 
 
 VERSION = re.compile(r"__version__ = '([^']+)'")
@@ -330,7 +349,7 @@ def generate(base_repo: Path, base: str, edge_repo: Path, edge: str, out: Path,
             deleted.append(path)
             refs[path] = {'state': 'exact', 'digest': sha256(blob(base_repo, base_tree[path][1]))}
             continue
-        if path in exclude:
+        if is_excluded(path, exclude):
             # the curated edge keeps the base file: the overlay must not carry the trunk's version
             excluded.append(path)
             if path in base_tree:
@@ -403,7 +422,7 @@ def check(base_repo: Path, base_tree: dict, edge_repo: Path, edge_tree: dict, ou
                 problems.append(f'{path}: added at the edge, its base ref is not absent')
             if path in base_tree and refs.get(path, {}).get('digest') != sha256(blob(base_repo, base_tree[path][1])):
                 problems.append(f'{path}: changed at the edge, its base ref is not the base digest')
-        elif path in exclude:
+        elif is_excluded(path, exclude):
             # the curated edge keeps the base file: the overlay must not hold it, and the base ref
             # must record the base (exact with the base digest, or absent when the base has none)
             if target.exists():
