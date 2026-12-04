@@ -74,7 +74,9 @@ void dm_guest_heap_range(uint64_t *base, size_t *open);
 void dm_guest_alias_range(uint8_t **base, size_t *size);
 void svc_guest_range(uint8_t **base, size_t *size);
 int dm_guest_as_contains(uintptr_t a);
-uint64_t dm_cheats_keys(void);   // hle_hid.c: the keys held now (the key-press conditionals)
+// hle_hid.c provides the real one (the keys held now, for the key-press conditionals); a trunk HID
+// has none (the cheats engine is gone there), so this weak fallback keeps the link: no key is ever held.
+__attribute__((weak)) uint64_t dm_cheats_keys(void) { return 0; }
 static void states_write(void);  // the toggles file beside the cheat file (below)
 
 // ---------- the instruction decoder ----------
