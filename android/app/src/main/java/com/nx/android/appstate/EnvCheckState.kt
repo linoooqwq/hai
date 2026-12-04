@@ -50,6 +50,11 @@ class EnvCheckState @Inject constructor(
     @ApplicationContext private val app: Context,
 ) {
 
+    companion object {
+        /** A profile folder's name: the base game's title ID (the porter's ID in profiles_layer.py) */
+        private val PROFILE_ID = Regex("^[0-9A-F]{16}$")
+    }
+
     /** The environment is prepared (the rootfs, the tool and the compiler are there) */
     var envReady by mutableStateOf(false); private set
 
@@ -118,7 +123,8 @@ class EnvCheckState @Inject constructor(
      * The game profiles the player imported.
      *
      * The app does not carry them (they are half a gigabyte of shader tables): the player imports a package into their own
-     * folder, and the porter finds them there. The count and the package's revision come from the receipt the import wrote.
+     * folder, and the porter finds them there. The count is read from the layer itself (every profile folder it holds),
+     * while the package's revision comes from the receipt the import wrote.
      *
      * The app carries the manifest of the package this build made (its name, its digest), so it can say whether the player
      * imported that one: the digests are compared, not the versions - a package that is not this build's is not wrong, it is
@@ -184,10 +190,15 @@ class EnvCheckState @Inject constructor(
     }
 
     /**
-     * The imported profiles, read from the receipt the import wrote.
+     * The imported profiles, counted from the layer itself.
      *
-     * The receipt is the porter's own manifest.json: {revision, commit, count, ids, sha256}. The app reads the file itself - the
-     * layer is in the app's own folder, which the guest sees under the same path.
+     * The layer is the source of truth: every profile folder it holds (a 16-hex title ID with a game.tsv)
+     * is one imported profile. The receipt only records the last import's package, so its count is that
+     * package's size, not the total — after importing a one-game pack, the receipt says 1 while the layer
+     * still holds every profile from every earlier import.
+     *
+     * The receipt is still read for the package's revision and digest: the label and the
+     * not-this-build's-package note describe the last import, not the total.
      */
     fun refreshProfiles() = readProfiles()
 
@@ -198,17 +209,19 @@ class EnvCheckState @Inject constructor(
         profilesDiffer = false
         profilesPorted = 0
         val layer = File(paths.nxHome, "profiles")
+        // the total: every profile folder the layer holds, counted the way the porter counts them
+        val entries = layer.listFiles()
+        profilesCount = entries?.count { it.isDirectory && PROFILE_ID.matches(it.name) && File(it, "game.tsv").isFile } ?: 0
+        // the ported ones: the profiles that carry an android.tsv (the layer mirrors the game's own tree)
+        profilesPorted = entries?.count { it.isDirectory && File(it, "android.tsv").isFile } ?: 0
         val receipt = File(layer, "manifest.json")
         if (!receipt.isFile) return
         val text = runCatching { receipt.readText() }.getOrNull() ?: return
         val json = runCatching { JSONObject(text) }.getOrNull() ?: return
-        profilesCount = json.optInt("count", 0)
         profilesLabel = "r${json.optInt("revision", 0)}"
         // the digests: the player's package against this build's. A different one is not wrong, it is another one.
         val theirs = json.optString("sha256", "")
         profilesDiffer = profilesExpected.isNotEmpty() && theirs.isNotEmpty() && theirs != profilesExpected
-        // the ported ones: the profiles that carry an android.tsv (the layer mirrors the game's own tree)
-        profilesPorted = layer.listFiles()?.count { it.isDirectory && File(it, "android.tsv").isFile } ?: 0
     }
 
     /**
