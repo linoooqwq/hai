@@ -21,6 +21,7 @@ import org.json.JSONObject
  * - assistant 的 text 部件拼成回答正文，toolCall 部件开一张工具卡
  * - toolResult 按 toolCallId 对回卡片：isError 定成败，首段文字当结果摘要
  * - custom 的子 Agent 完成通知 → 一张通知卡片（别的 custom 消息照旧忽略）
+ * - compactionSummary 的压缩摘要 → 一条助手消息（玩家看得见「前面被压缩成了什么」）
  * - 每条 assistant 的 usage.output 累加 = 这一轮回答自己生成的量
  * - 玩家的话剥掉注入块（[本机状态]/[助手记忆]/[页面上下文]），只留「玩家说：」后面的部分
  * - 一轮没收尾（引擎没了：最后没有 stopReason 为 stop/aborted 的 assistant）→ 玩家那条标
@@ -122,6 +123,17 @@ object PiHistoryMapper {
                         )
                     } else {
                         notices.add(notice)
+                    }
+                }
+
+                // 压缩的摘要：引擎把旧轮次收成的一段，落在被裁掉的位置（通常在一轮的开头）。
+                // 它不是谁说的话，但玩家看得见「前面被压缩成了什么」——单独一条助手消息，
+                // 带上压缩标记（UI 给它一个「已压缩」的标签，不然它就是一条普通回答）。
+                "compactionSummary" -> {
+                    closeTurn()
+                    val summary = raw.optString("summary").trim()
+                    if (summary.isNotEmpty()) {
+                        out += AgentMessage(nextId++, AgentRole.ASSISTANT, summary, compaction = true)
                     }
                 }
 

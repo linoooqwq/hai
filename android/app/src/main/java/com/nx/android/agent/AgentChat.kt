@@ -63,6 +63,11 @@ data class AgentMessage(
      * 那是助手说的话，不是 App 猜的——App 只把它渲染出来。
      */
     val caseStatus: AgentCaseStatus? = null,
+    /**
+     * 这一条是引擎的压缩摘要（旧轮次被收成的一段）：渲染时带上「已压缩」的标记，
+     * 不然它看起来就是一条普通的助手消息，玩家不知道历史在这里被裁过。
+     */
+    val compaction: Boolean = false,
 )
 
 sealed interface AgentEvent {
@@ -136,6 +141,15 @@ interface AgentChat {
      * 引擎那本账上的数（含已被压缩掉的历史）——App 不自己累加，重开一次也不会少算。
      */
     suspend fun usage(): AgentTokenUsage = AgentTokenUsage()
+
+    /**
+     * 立刻压缩主会话的上下文：引擎把旧轮次摘要成一条，占用当场降下来。
+     *
+     * 引擎自己只在占用逼近窗口时才压缩（而且只有子代理那条路玩家看得见它生效）；
+     * 主会话需要一个玩家按得到的开关——长项目卡在窗口上时，在原地继续，而不是
+     * 只能再开一个新会话、把「先读历史」的税再交一遍。
+     */
+    suspend fun compact(): Result<Unit>
 }
 
 /** 一段会话的历史（从引擎读回的形状）：消息、会话文件的路径、标题、上下文占用、用量。 */

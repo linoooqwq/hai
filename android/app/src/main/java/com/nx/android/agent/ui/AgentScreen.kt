@@ -650,6 +650,15 @@ private fun AssistantBlock(
             ToolSummary(otherTools, message.id, onToolsClick?.let { cb -> { cb(message) } })
         }
         if (message.text.isNotEmpty()) {
+            // 压缩摘要的标记：这条长文是引擎把旧轮次收成的摘要，不是它当时说的话——
+            // 没有这行字，玩家分不清历史在哪里被裁过
+            if (message.compaction) {
+                Text(
+                    stringResource(R.string.agent_compaction_label),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = AgentPalette.Ink2,
+                )
+            }
             if (streaming) {
                 // 正在生成：先按纯文本显示——这一轮结束后才排版成 Markdown（省掉逐字重排）
                 Text(

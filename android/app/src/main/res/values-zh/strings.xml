@@ -738,6 +738,10 @@
     <string name="agent_usage_tokens_cost">%1$s tokens · $%2$.2f</string>
     <string name="agent_usage_split">入 %1$s · 出 %2$s · 缓存读 %3$s</string>
     <string name="agent_usage_split_write">· 缓存写 %1$s</string>
+    <string name="agent_usage_compact">立即压缩上下文</string>
+    <string name="agent_usage_compacting">压缩中…</string>
+    <string name="agent_usage_compact_failed">压缩失败，会话未变</string>
+    <string name="agent_compaction_label">上下文已压缩 · 以下是引擎对早前轮次的摘要</string>
     <string name="agent_run_running_for">已跑 %1$s</string>
     <string name="agent_case_fixed">已修好</string>
     <string name="agent_case_fixed_hint">这局修好了——跑一次看看</string>

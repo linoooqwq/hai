@@ -739,6 +739,10 @@
     <string name="agent_usage_tokens_cost">%1$s tokens · $%2$.2f</string>
     <string name="agent_usage_split">in %1$s · out %2$s · cache read %3$s</string>
     <string name="agent_usage_split_write">· cache write %1$s</string>
+    <string name="agent_usage_compact">Compact context now</string>
+    <string name="agent_usage_compacting">Compacting…</string>
+    <string name="agent_usage_compact_failed">Compaction failed — the conversation is unchanged</string>
+    <string name="agent_compaction_label">Context compacted · the engine\'s summary of the earlier turns</string>
     <string name="agent_run_running_for">running %1$s</string>
     <string name="agent_case_fixed">fixed</string>
     <string name="agent_case_fixed_hint">the case is fixed — run it and see</string>
