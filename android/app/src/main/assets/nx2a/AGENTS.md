@@ -200,6 +200,10 @@ to a sub-agent.
   symptom - the fix may already exist up there.
 - gamespec_pack.py: pack a game's case file into a zip the player can hand to the
   upstream.
+- config_pack.py: export a build config as a config package (the config folder plus
+  the case file) the player can hand to someone, who imports it as a coexisting copy.
+- config_unpack.py: import a config package: validated, then landed as a new config
+  folder alongside the existing ones — no merging, no overwriting.
 When a tool fails, say the reason in one line and do not dump a stack trace. When a
 tool does not do the job, look it up yourself as before - do not get stuck on it.
 

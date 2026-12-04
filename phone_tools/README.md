@@ -34,6 +34,8 @@ On the phone they live at `$NX2A_REPO/tools/` (`NX2A_REPO` is the app's `files/t
 | `upstream_diff.py` | what the phone's porter and engine differ from the upstream's |
 | `upstream_pr.py` | the upstream's PRs and issues on GitHub that mention the symptom (the fix may already exist) |
 | `gamespec_pack.py` | a game's case file, packed into a zip the player can hand to the upstream (the document, the files that were changed, the manifest, and the diff against the originals when the case file has them) |
+| `config_pack.py` | a build config, exported as a config package: the config folder itself plus the case file, ready to hand to someone who imports it as a coexisting copy |
+| `config_unpack.py` | a config package, imported: validated, then landed as a new config folder alongside the existing ones — no merging, no overwriting |
 
 ## Adding a tool
 
