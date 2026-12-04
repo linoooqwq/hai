@@ -140,7 +140,9 @@ class GuestProxy @Inject constructor() {
             log("plain http: not loopback $host")
             return false
         }
-        log("plain http forward $method $host:$port$path")
+        val contentLength = lines.firstOrNull { it.startsWith("Content-Length:", ignoreCase = true) }
+            ?.substringAfter(":", "")?.trim() ?: "?"
+        log("plain http forward $method $host:$port$path len=$contentLength")
         val up = Socket()
         try {
             up.connect(InetSocketAddress(host, port), 15_000)
