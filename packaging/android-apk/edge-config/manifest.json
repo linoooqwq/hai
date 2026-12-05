@@ -8,7 +8,7 @@
   "source": "generated:28c676f8..7f7871a",
   "base_code_version": "0.4.1@7f7871ab",
   "created_at": "2026-12-02T10:30:08",
-  "updated_at": "2026-12-06T04:14:00",
+  "updated_at": "2026-12-06T05:14:18",
   "files": {
     "overlay/nxnative/dm/android/compat/darwin_compat.c": "769e48b043336a78d246bb9c69acd1c467315537950b5db5d58d01d7668eed80",
     "overlay/nxnative/dm/android/compat/include/darwin_compat.h": "80ec6ab3ff0dd663e6d29d3521a016c127f088b4377bd98a7e7de3ab4942012b",
@@ -71,7 +71,7 @@
     "overlay/nxnative/dm/host/probe.c": "865eed24c77ef247a1fb74006100447cec638ccdce560af5aca3f917ca760391",
     "overlay/nxnative/dm/tools/nro_collect.py": "54128f3e5975de872c9d443289908b4e0f740cae32d47357638087d4bd3eaf97",
     "overlay/nxnative/dm/tools/nx_extract/Program.cs": "6cff40521c1a3f7f630ee754ff4865c94a8cf21717fee50ca66987f5a41408c9",
-    "overlay/nxnative/dm/tools/patch_nso.py": "b5a120b00faa667fe7d703745d413e482172c4ae352c423536a625bd9e943e6e",
+    "overlay/nxnative/dm/tools/patch_nso.py": "ad4ac63f75f2605c562da328cc021410ff80bb9f55996c6db5a4e3792937cacd",
     "overlay/nxnative/dm/tools/sdk_patches.py": "ebbd272983a9ceab05145aad595b9191b5cf18da550933f5fa9d2d30431147f2",
     "overlay/nxnative/dm/host/dm.h": "df65c1cb610bea34195d49c9e1ab0ad097b6fff8fa6f4bfee262a737ea65809e"
   },

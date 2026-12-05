@@ -1105,9 +1105,11 @@ def try_far_entry(a, k, arg, ins):
         # Capstone reports a 32-bit write as 'w18', not 'x18' (mov w18, #imm writes w18): accept either name, or the fallback never fires.
         if ('x18' in wr or 'w18' in wr) and 'x18' not in rd and 'w18' not in rd: Rd = 18
         else: _far_fail = 'no_scratch'; return False
-    # The stub goes in the nearer area, by the areas' CURRENT stub positions (a far stub has no B-range constraint, so either area works;
-    # nearer keeps the entry's ADRP offset small). The fixed LO_MAX / HI_MIN boundaries would misjudge once an area has filled.
-    _cur = patch if a - (PATCH_OFF + len(patch)) < (PATCH_OFF2 + len(patch2)) - a else patch2
+    # Far stubs ALWAYS go in area HI (after the image): the entry (ADRP + BR) and the far return (ADRP + ADD + BR) both reach +/-4 GB, so a
+    # HI stub is reachable from every gap site and can return to every one, and HI has no size limit (it grows after the image in the file).
+    # Putting far stubs in LO overflowed it: each is page-aligned (4 KB, ADRP only lands on a page) and the nearer-area choice fed them to LO
+    # more and more as LO filled and HI drifted away, until LO passed its 32 MB FRONT. LO now holds only regular low-site stubs.
+    _cur = patch2
     snap = (len(_cur), len(gates), len(fix), len(tpbase))
     while len(_cur) % 0x1000: _cur.extend(struct.pack('<I', NOP))
     stub = here()
