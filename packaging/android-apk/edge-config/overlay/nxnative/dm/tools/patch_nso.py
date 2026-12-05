@@ -403,7 +403,13 @@ def site_window(seg):
         words.append(w)
     for w in words: emit(w)
     for t in [hi] + ex_targets:   # fall-through first
-        emit(STRX(S, T)); emit(LDP(S, T, 31, -16)); emit(B(here(), t)); emit(NOP)
+        emit(STRX(S, T)); emit(LDP(S, T, 31, -16))
+        try:
+            emit(B(here(), t))
+        except AssertionError:
+            print(f'{NAME}: window {lo:#x}..{hi:#x}: exit branch to {t:#x} out of range from {here():#x} (PATCH_OFF={PATCH_OFF:#x} TEXT_END={TEXT_END:#x} FAR={FAR} BIG_TEXT={BIG_TEXT} patch={len(patch):#x})', flush=True)
+            raise
+        emit(NOP)
     return start, lo, hi
 
 def retry_block(insl, k, wseg):
@@ -981,10 +987,26 @@ if far_into:   # functions analysed in pieces (pieces above): their far b / bl, 
     for at, tgt in tabjumps.items(): assert not any(t in win_mid or t in rmid_all for t in tgt), f'jump table target into a window or retry block {at:x}'
 
 def put_branch(at, to): struct.pack_into('<I', IMG, at, B(at, to))
-for wseg in windows:
-    st, lo, hi = site_window(wseg); stat('window'); put_branch(lo, st)
-for parts in retries:
-    st = site_retry_window(parts); stat('retry_window'); put_branch(parts[0][0][0].address, st)
+for wseg in list(windows):
+    try:
+        st, lo, hi = site_window(wseg); stat('window'); put_branch(lo, st)
+    except AssertionError as e:
+        # A window whose exit branch cannot reach its target (B is +/-128 MB) is
+        # left alone instead of aborting the whole rewrite: its x18 uses fall back
+        # to ordinary sites below (done is cleared), so the sequence loses its
+        # atomic copy but keeps correct x18 substitution. The diagnostic above
+        # (from site_window) carries the failing target and layout numbers.
+        print(f'{NAME}: window {wseg[0].address:#x}..{wseg[-1].address + 4:#x} skipped ({e})', flush=True)
+        for x in wseg: done.discard(x.address)
+        windows.remove(wseg)
+for parts in list(retries):
+    try:
+        st = site_retry_window(parts); stat('retry_window'); put_branch(parts[0][0][0].address, st)
+    except AssertionError as e:
+        print(f'{NAME}: retry window {parts[0][0][0].address:#x} skipped ({e})', flush=True)
+        for seg, _ in parts:
+            for x in seg: done.discard(x.address)
+        retries.remove(parts)
 for a in sorted(kinds):
     if a in done: continue
     k, arg = kinds[a]
