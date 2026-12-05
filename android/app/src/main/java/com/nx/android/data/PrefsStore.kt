@@ -48,6 +48,9 @@ class PrefsStore @Inject constructor(@ApplicationContext ctx: Context) {
         const val OB_COMPLETED = "ob.completed"
         // the open-source notice: the player has seen it (once is enough)
         const val OSS_NOTICE_SHOWN = "oss.notice.shown"
+        // the update notice: the version the player said "don't remind me again" about ("" = none);
+        // a newer release than this one still asks
+        const val UPDATE_DISMISSED = "update.dismissed"
         // the community page: the download route that last succeeded ("" = none yet)
         const val COMMUNITY_ROUTE = "community.route"
         // the port: the interruption marker and the history

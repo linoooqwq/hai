@@ -12,4 +12,7 @@ interface UpdateController {
 
     fun checkNow()
     fun postpone()
+
+    /** The player said "don't remind me again" about the version on screen */
+    fun dismiss()
 }

@@ -651,6 +651,7 @@
     <string name="update_available">有新版本可用：%1$s</string>
     <string name="update_your_version">你现在是 %1$s</string>
     <string name="update_later">稍后</string>
+    <string name="update_dismiss">不再提醒</string>
     <string name="update_check">检查更新</string>
     <string name="update_check_hint">App 会在 release 页上看看有没有更新的版本。</string>
     <string name="update_checking">正在检查…</string>

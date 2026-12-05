@@ -29,4 +29,5 @@ class UpdateViewModel @Inject constructor(
 
     fun checkNow() = update.checkNow()
     fun postpone() = update.postpone()
+    fun dismiss() = update.dismiss()
 }
