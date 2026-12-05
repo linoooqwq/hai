@@ -123,11 +123,16 @@ def here(): return (PATCH_OFF if _cur is patch else PATCH_OFF2) + len(_cur)
 def emit(w, kind=None):
     if kind: fix.append((len(_cur), kind))
     _cur.extend(struct.pack('<I', w & 0xFFFFFFFF))
+_B_RANGE = 0x8000000        # a B branch reaches +/-128 MB
+_STUB_MARGIN = 0x10000      # 64 KB: a stub's return branch sits at its end, so the serving area must reach the site with a whole stub to spare
 def area_for(a):
-    """Which patch area serves a site at address a: 'lo' (before the base), 'hi' (after the image), or 'gap' (neither is within B range: far entry)."""
+    """Which patch area serves a site at address a: 'lo' (before the base), 'hi' (after the image), or 'gap' (neither is within B range: far entry).
+    The check uses the areas' CURRENT fill, not the fixed LO_MAX / HI_MIN boundaries: area HI's stubs are emitted at PATCH_OFF2 + len(patch2) and drift
+    away from the code as HI fills, so a site near HI_MIN is in range while HI is empty but out of range once it fills (a plain site there then died
+    in ret_to's B). Area LO's stubs only move toward the code as LO fills, but the same live check is applied for symmetry."""
     if not TWO_AREA: return 'lo'
-    if a < LO_MAX: return 'lo'
-    if a > HI_MIN: return 'hi'
+    if a - (PATCH_OFF + len(patch)) + _STUB_MARGIN < _B_RANGE: return 'lo'
+    if (PATCH_OFF2 + len(patch2)) + _STUB_MARGIN - a < _B_RANGE: return 'hi'
     return 'gap'
 def select_area(a):
     """Point here()/emit() at the area serving the site at a; returns that area ('lo'/'hi'). A gap site has no area: the caller uses the far entry."""
@@ -137,6 +142,7 @@ def select_area(a):
 _far_scratch = None   # far-return scratch register (an int) while a gap site's stub is emitted; None = plain B return
 _far_target = None    # far-return target address (the instruction after the relocated one); None = use the passed address
 _far_noret = False    # if True, ret_to emits nothing: the caller appends the relocated instruction and the far return itself
+_far_fail = ''        # why the current gap site's far entry failed (for the skip diagnostic)
 def ret_to(addr):
     """The return branch at the end of a stub: a single B, or (for a gap site's far stub) ADRP + ADD + BR through the far scratch register
     (a plain ADRP + BR cannot land on an arbitrary address: ADRP only produces page-aligned addresses, so the low 12 bits need the ADD)."""
@@ -1031,22 +1037,44 @@ def put_branch(at, to): struct.pack_into('<I', IMG, at, B(at, to))
 
 def pick_dead_scratch(off, avoid):
     """A dead x9-x17 scratch register at off (an int), or None: from off on, the register is written before it is read, up to a bl (a call clobbers
-    x9-x17, so everything not yet read is dead there). Only straight-line code is followed: a branch, a blr or a ret before the bl leaves the
-    registers not yet resolved unproven. avoid: registers already spoken for (the relocated instruction's registers). Same walk as scratch_dead,
-    but per register instead of all-or-nothing."""
+    x9-x17, so everything not yet read is dead there). The walk covers up to 64 instructions and follows an unconditional forward `b` to its target
+    (bounded: 2 hops, forward only, never past a `bl`); a conditional branch, a blr or a ret leaves the registers not yet resolved unproven, as before.
+    avoid: registers already spoken for (the relocated instruction's registers). Same walk as scratch_dead, but per register instead of all-or-nothing."""
     written, live = set(), set()
-    for a in range(off, min(off + 4 * 16, TEXT_END), 4):
-        ins = dis(struct.unpack_from('<I', IMG, a)[0], a)
+    visited = set()
+    a, hops, examined = off, 0, 0
+    while examined < 64:
+        if a in visited or a < off or a >= TEXT_END:
+            break
+        visited.add(a)
+        try:
+            ins = dis(struct.unpack_from('<I', IMG, a)[0], a)
+        except Exception:
+            break
+        examined += 1
         if ins.mnemonic == 'bl':
             for r in range(9, 18):
                 if r not in avoid and r not in live: return r
             return None
-        if ins.mnemonic in ('b', 'br', 'blr', 'ret', 'cbz', 'cbnz', 'tbz', 'tbnz') or ins.mnemonic.startswith('b.'): break
+        if ins.mnemonic == 'b':
+            # Unconditional branch: the straight-line path continues at its target (no fall-through to follow). Only forward jumps are followed:
+            # a backward one is a loop back to code already walked or before the site, which this walk does not re-examine.
+            try:
+                tgt = ins.operands[0].imm
+            except Exception:
+                break
+            if hops >= 2 or tgt <= a or tgt >= TEXT_END:
+                break
+            hops += 1
+            a = tgt
+            continue
+        if ins.mnemonic in ('br', 'blr', 'ret', 'cbz', 'cbnz', 'tbz', 'tbnz') or ins.mnemonic.startswith('b.'): break
         rd, wr = regset(ins)
         for r in rd:
             n = num(r)
             if n is not None and 9 <= n <= 17 and n not in written and n not in avoid: live.add(n)
         written |= {num(r) for r in wr if num(r) is not None}
+        a += 4
     for r in range(9, 18):
         if r not in avoid and r in written and r not in live: return r
     return None
@@ -1056,28 +1084,30 @@ def try_far_entry(a, k, arg, ins):
     instruction at a+4 into the stub (after the substituted site instruction), and return far to a+8. Returns True if installed, False if the
     site cannot be done safely (the caller leaves it unrewritten and counts it). The entry needs a scratch register: a dead x9-x17, else x18
     if the site writes it without reading it (its old value is dead)."""
-    global _far_scratch, _far_target, _far_noret, _cur
+    global _far_scratch, _far_target, _far_noret, _cur, _far_fail
+    _far_fail = ''
     # Control-flow sites have exits a far stub cannot reach with a single branch (a conditional branch's taken target, a jump table's pads);
     # only plain-style stubs (one return to the next instruction) can take the far entry.
-    if ins.mnemonic in ('br', 'blr', 'b', 'bl', 'ret', 'cbz', 'cbnz', 'tbz', 'tbnz') or ins.mnemonic.startswith('b.'): return False
-    if k not in ('x18', 'tpidr_r', 'tpidrro_r', 'tpidr_w', 'svc', 'cntpct', 'cntvct', 'sp_align'): return False
+    if ins.mnemonic in ('br', 'blr', 'b', 'bl', 'ret', 'cbz', 'cbnz', 'tbz', 'tbnz') or ins.mnemonic.startswith('b.'): _far_fail = 'control_flow'; return False
+    if k not in ('x18', 'tpidr_r', 'tpidrro_r', 'tpidr_w', 'svc', 'cntpct', 'cntvct', 'sp_align'): _far_fail = 'kind'; return False
     # The instruction at a+4 is overwritten by the entry's BR: it must exist, not belong to a window or retry block (already rewritten as
     # part of one), and be relocatable (plain data-processing / arithmetic / load-store with no PC-relative component, no control flow, sp untouched).
-    if a + 4 >= TEXT_END or a + 4 in done: return False
+    if a + 4 >= TEXT_END or a + 4 in done: _far_fail = 'reloc_missing'; return False
     reloc = dis(struct.unpack_from('<I', IMG, a + 4)[0], a + 4)
     if reloc.mnemonic in ('adr', 'adrp', 'b', 'bl', 'br', 'blr', 'ret', 'cbz', 'cbnz', 'tbz', 'tbnz', 'svc') or reloc.mnemonic.startswith('b.') \
-            or (reloc.mnemonic.startswith('ldr') and '[' not in reloc.op_str): return False
+            or (reloc.mnemonic.startswith('ldr') and '[' not in reloc.op_str): _far_fail = 'reloc_unrelocatable'; return False
     try:
-        if sp_delta(reloc) != 0: return False
-    except AssertionError: return False
+        if sp_delta(reloc) != 0: _far_fail = 'reloc_unrelocatable'; return False
+    except AssertionError: _far_fail = 'reloc_unrelocatable'; return False
     Rd = pick_dead_scratch(a, regs_in(reloc))
     if Rd is None:
         rd, wr = regset(ins)
-        if 'x18' in wr and 'x18' not in rd and 'w18' not in rd: Rd = 18
-        else: return False
-    # The stub goes in the nearer area, page-aligned so the entry's ADRP + BR lands on it exactly (ADRP only produces page-aligned addresses).
-    # Snapshot the area and the side tables: a failure below leaves a half-emitted stub behind, which is rolled back so repeated failures cannot bloat the area.
-    _cur = patch if a - LO_MAX < HI_MIN - a else patch2
+        # Capstone reports a 32-bit write as 'w18', not 'x18' (mov w18, #imm writes w18): accept either name, or the fallback never fires.
+        if ('x18' in wr or 'w18' in wr) and 'x18' not in rd and 'w18' not in rd: Rd = 18
+        else: _far_fail = 'no_scratch'; return False
+    # The stub goes in the nearer area, by the areas' CURRENT stub positions (a far stub has no B-range constraint, so either area works;
+    # nearer keeps the entry's ADRP offset small). The fixed LO_MAX / HI_MIN boundaries would misjudge once an area has filled.
+    _cur = patch if a - (PATCH_OFF + len(patch)) < (PATCH_OFF2 + len(patch2)) - a else patch2
     snap = (len(_cur), len(gates), len(fix), len(tpbase))
     while len(_cur) % 0x1000: _cur.extend(struct.pack('<I', NOP))
     stub = here()
@@ -1090,7 +1120,7 @@ def try_far_entry(a, k, arg, ins):
             site_plain(ins, reloc=reloc)   # the relocated instruction runs before the write-back, so an x18 use in it sees the site's result
         else:
             # Other plain-style stubs: the relocated instruction must not use x18, so it can run after the restore (its registers are the original ones there).
-            if has18(reloc): _rollback(); return False
+            if has18(reloc): _rollback(); _far_fail = 'reloc_uses_x18'; return False
             _far_noret = True
             if k == 'x18' and ins.mnemonic in ('adr', 'adrp'): site_pcrel(ins)
             elif k == 'x18': site_sp(ins)
@@ -1098,12 +1128,12 @@ def try_far_entry(a, k, arg, ins):
             elif k == 'tpidr_w': site_tpidr_write(ins)
             elif k in ('svc', 'cntpct', 'cntvct'): site_gate(ins, k, arg)
             elif k == 'sp_align': site_sp_align(ins, arg)
-            else: _rollback(); return False
+            else: _rollback(); _far_fail = 'kind'; return False
             _far_noret = False
             emit(struct.unpack('<I', reloc.bytes)[0])
             emit(ADRP(Rd, here(), (a + 8) & ~0xFFF)); emit(ADDI(Rd, Rd, (a + 8) & 0xFFF)); emit(BR(Rd))
     except (AssertionError, RuntimeError):
-        _rollback(); return False
+        _rollback(); _far_fail = 'stub_failed'; return False
     finally:
         _far_scratch, _far_target, _far_noret = None, None, False
     struct.pack_into('<I', IMG, a, ADRP(Rd, a, stub & ~0xFFF))
@@ -1146,7 +1176,7 @@ for a in sorted(kinds):
         struct.pack_into('<I', IMG, a, 0xD2A00080 | arg); stat(k); continue
     if TWO_AREA and area_for(a) == 'gap':
         if try_far_entry(a, k, arg, ins): stat('gap_far')
-        else: print(f'{NAME}: gap site {a:#x} ({k} {ins.mnemonic} {ins.op_str}) skipped: no far entry (left unrewritten)', flush=True); stat('gap_skipped')
+        else: print(f'{NAME}: gap site {a:#x} ({k} {ins.mnemonic} {ins.op_str}) skipped: no far entry ({_far_fail}) (left unrewritten)', flush=True); stat('gap_skipped')
         continue
     select_area(a)
     if k == 'x18':
