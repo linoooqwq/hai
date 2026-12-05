@@ -201,6 +201,7 @@ module_t *module_of(const void *p) {
         const uint8_t *b = g_mod[i].base;
         if ((const uint8_t *)p >= b && (const uint8_t *)p < b + g_mod[i].size) return &g_mod[i];
         if (g_mod[i].patch_off < 0 && (const uint8_t *)p >= b + g_mod[i].patch_off && (const uint8_t *)p < b + g_mod[i].patch_off + g_mod[i].patch_len) return &g_mod[i];
+        if (g_mod[i].patch_off2 && (const uint8_t *)p >= b + g_mod[i].patch_off2 && (const uint8_t *)p < b + g_mod[i].patch_off2 + g_mod[i].patch_len2) return &g_mod[i];   // two patch areas: the second one, after the image
     }
     return NULL;
 }
@@ -276,6 +277,8 @@ static void read_layout(module_t *m, const char *dir) {
         if (!strncmp(line, "# TARGET", 8)) { sscanf(line + 8, "%15s", target); continue; }
         if (sscanf(line, "# %31s %lx", key, &v) != 2) die("%s: the output comes from an old rewriter; rewrite the modules again with dm/tools/patch_nso.py", path);
         if (!strcmp(key, "PATCH_OFF")) m->patch_off = strtoll(line + 2 + strlen(key), NULL, 16);   // may be negative (patch area before the base)
+        else if (!strcmp(key, "PATCH_OFF2")) m->patch_off2 = (int64_t)v;   // two patch areas: the second area's offset from the base (>= IMAGE_SIZE); 0 = single area
+        else if (!strcmp(key, "PATCH_LO_LEN")) m->patch_lo_len = v;   // two patch areas: the first area's exact byte count in the file
         else if (!strcmp(key, "IMAGE_SIZE")) m->image_size = v;
         else if (!strcmp(key, "FILE_IMAGE_LEN")) m->file_image_len = v;
         else if (!strcmp(key, "KEY_PAGE_OFF")) m->key_page_off = v;
@@ -310,6 +313,8 @@ static void read_layout(module_t *m, const char *dir) {
 #endif
     if (m->patch_off < 0 && (!m->image_size || !m->file_image_len || m->file_image_len % 0x4000 || m->patch_off % 0x4000 || m->key_page_off + m->key_page_size > m->image_size))
         die("%s: patch area before the base, but IMAGE_SIZE / FILE_IMAGE_LEN missing or wrong", path);
+    if (m->patch_off2 && (!m->patch_lo_len || m->patch_off2 < (int64_t)m->image_size || m->patch_off2 % 0x4000))
+        die("%s: second patch area (PATCH_OFF2 / PATCH_LO_LEN) missing or wrong", path);
 }
 
 // Frame step state (the page after the key page, read-write; layout in patch_nso.py FRAME_STEP): the rewriter's stubs step the game by the host's whole vsyncs capped at this
@@ -681,6 +686,7 @@ static void map_image(module_t *m, const char *dir) {
     if (m->nro) { if (!nro_pieces(m->name, &x0, &z0, &w, &zw, &x1, &z1)) die("NRO %s: not in the embedded NRO table (__DATA,__dm_nro_tab)", m->name); }
     else { x0 = getsectiondata(IMAGE_MH, "__TEXT", sx0, &z0); w = getsectiondata(IMAGE_MH, dm, "__img", &zw); x1 = getsectiondata(IMAGE_MH, "__TEXT", sx1, &z1); }
     if (!x0 || !w || !x1) die("embedded sections %s / %s / %s missing", sx0, dm, sx1);
+    if (m->patch_off2) die("%s: two patch areas are not supported in the embedded iOS layout (gen_embed.py has no second patch section)", m->name);
     // Patch area before the base (patch_off < 0): W ends at the end of data (FILE_IMAGE_LEN); bss and the key page are zero pages from vm_allocate and are not in the executable
     int front = m->patch_off < 0;
     if (z0 + zw != (front ? m->file_image_len : (uint64_t)m->patch_off) || (z0 & 0x3FFF) || (zw & 0x3FFF) || (z1 & 0x3FFF) || ((uintptr_t)x0 & 0x3FFF) || ((uintptr_t)w & 0x3FFF) || ((uintptr_t)x1 & 0x3FFF))
@@ -730,7 +736,30 @@ static void map_image(module_t *m, const char *dir) {
         // Patch area before the base: file = the first part of the image (text + ro + data) + patch area; bss and the key page are anonymous zero pages. The gap from the patch area's end to the base is left inaccessible (PROT_NONE)
         uint64_t pre = (uint64_t)-m->patch_off, fl = m->file_image_len;
         if (sz < fl) die("%s is shorter than FILE_IMAGE_LEN %#llx", path, (unsigned long long)fl);
-        m->size = m->image_size; m->patch_len = (sz - fl + 0x3FFF) & ~0x3FFFull;
+        m->size = m->image_size;
+        if (m->patch_off2) {
+            // Two patch areas: file = image + area LO (patch_lo_len bytes) + area HI (the rest). LO sits before the base, HI after the image (inside
+            // the slack's address range, so the slack is sealed in two pieces around it instead of one call to module_slack).
+            if (m->patch_lo_len > sz - fl) die("%s PATCH_LO_LEN %#llx exceeds the patch bytes %#llx", path, (unsigned long long)m->patch_lo_len, (unsigned long long)(sz - fl));
+            m->patch_len = (m->patch_lo_len + 0x3FFF) & ~0x3FFFull;
+            m->patch_len2 = (sz - fl - m->patch_lo_len + 0x3FFF) & ~0x3FFFull;
+            if (m->patch_len > pre) die("%s patch area LO of %#llx bytes does not fit in the %#llx before the base", path, (unsigned long long)m->patch_len, (unsigned long long)pre);
+            uint64_t hi_end = (uint64_t)m->patch_off2 + m->patch_len2;
+            uint64_t span = hi_end > m->size ? hi_end : m->size;
+            uint8_t *a = mmap(NULL, pre + span + MODULE_SLACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+            if (a == MAP_FAILED) die("%s mmap %#llx", m->name, (unsigned long long)(pre + span + MODULE_SLACK));
+            m->base = a + pre;
+            memcpy(m->base, raw, fl); memcpy(a, raw + fl, m->patch_lo_len); memcpy(m->base + m->patch_off2, raw + fl + m->patch_lo_len, sz - fl - m->patch_lo_len); free(raw); install_key_page(m);
+            uint64_t rx = (m->text_end + 0x3FFF) & ~0x3FFFull;
+            if (mprotect(m->base, rx, PROT_READ | PROT_EXEC)) die("%s mprotect text", m->name);
+            if (mprotect(a, m->patch_len, PROT_READ | PROT_EXEC)) die("%s mprotect patch LO", m->name);
+            if (pre > m->patch_len && mprotect(a + m->patch_len, pre - m->patch_len, PROT_NONE)) die("%s mprotect gap", m->name);
+            if ((uint64_t)m->patch_off2 > m->size && mprotect(m->base + m->size, (uint64_t)m->patch_off2 - m->size, PROT_READ)) die("%s mprotect slack before HI", m->name);
+            if (mprotect(m->base + m->patch_off2, m->patch_len2, PROT_READ | PROT_EXEC)) die("%s mprotect patch HI", m->name);
+            if (hi_end < span + MODULE_SLACK && mprotect(m->base + hi_end, span + MODULE_SLACK - hi_end, PROT_READ)) die("%s mprotect slack after HI", m->name);
+            return;
+        }
+        m->patch_len = (sz - fl + 0x3FFF) & ~0x3FFFull;
         if (m->patch_len > pre) die("%s patch area of %#llx bytes does not fit in the %#llx before the base", path, (unsigned long long)m->patch_len, (unsigned long long)pre);
         uint8_t *a = mmap(NULL, pre + m->size + MODULE_SLACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
         if (a == MAP_FAILED) die("%s mmap %#llx", m->name, (unsigned long long)(pre + m->size));

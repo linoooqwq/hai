@@ -38,11 +38,14 @@ else:
 # The key page stays after bss (the patch area reaches it through ADRP, ±4 GB). Modules below the limit produce output byte-identical to before
 NEAR_PATCH_OFF = ((((segs[2][1] + segs[2][2] + bss + 0x3FFF) & ~0x3FFF) + 0x4000 + 0xFFFF) & ~0xFFFF)   # where an appended patch area would start (as in the else branch below)
 FAR, FRONT = NEAR_PATCH_OFF > 0x7000000, 0x2000000
-# A text segment that ends within 32 MB of the ±128 MB reach (Monster Hunter Rise: 125.3 MB of text) puts the patch area right before the base instead. Its stubs follow the sites in address
-# order, so the last site's stub ends up about as far from it as the text is long. The first pass tries the gap that keeps every site in reach; when the patch area does not fit there
-# (Monster Hunter Rise: 3.6 MB), the rewriter runs again with exactly the size it needs (DM_PATCH_FRONT, set only by that rerun) and B() checks every branch
+# A text longer than ~128 MB (Core Keeper: ~280 MB) cannot be served by one patch area: the BIG_TEXT front would be zero or negative, and the two ends of the code
+# are more than 256 MB apart, so no single area is within B (+/-128 MB) of every site. Two areas then: LO before the base (the usual 32 MB front) for the low code,
+# HI after the image for the high code; the middle gap (reached by neither) gets a far entry (ADRP + BR, see site_far). Modules below the limit are byte-identical.
 BIG_TEXT = FAR and segs[0][2] + FRONT > 0x8000000 - 0x10000
-if BIG_TEXT: FRONT = int(os.environ.get('DM_PATCH_FRONT', '0'), 0) or (0x8000000 - 0x10000 - segs[0][2]) & ~0xFFFF
+TWO_AREA = FAR and (0x8000000 - 0x10000 - segs[0][2]) <= 0
+if TWO_AREA:
+    FRONT = 0x2000000   # the before-base gap for area LO; the BIG_TEXT formula would go negative here, so it is not used
+elif BIG_TEXT: FRONT = int(os.environ.get('DM_PATCH_FRONT', '0'), 0) or (0x8000000 - 0x10000 - segs[0][2]) & ~0xFFFF
 IMG = bytearray(segs[2][1] + segs[2][2] + (0 if FAR else bss))
 for i, (fo, mo, sz) in enumerate(segs):
     raw = d[fo:fo + csz[i]]
@@ -54,7 +57,14 @@ if FAR:
     FILE_IMAGE_LEN = (len(IMG) + 0x3FFF) & ~0x3FFF
     KEY_PAGE_OFF = (len(IMG) + bss + 0x3FFF) & ~0x3FFF
     IMAGE_SIZE, PATCH_OFF = KEY_PAGE_OFF + 0x4000, -FRONT
+    PATCH_OFF2 = (IMAGE_SIZE + 0xFFFF) & ~0xFFFF if TWO_AREA else 0   # area HI: after the image, 64K aligned; 0 = single area
+    # A site is served by the area its stub can reach with a B in both directions (the site branches to the stub, the stub branches back). The thresholds
+    # are conservative: they assume the stub sits at the far end of its area, so a site assigned to an area is always in range whatever the stub order.
+    LO_MAX = 0x8000000 - FRONT - 0x10000   # area LO serves sites below this (a stub at -FRONT is at most a + FRONT away)
+    HI_MIN = PATCH_OFF2 - 0x8000000 + 0x10000 if TWO_AREA else 0   # area HI serves sites above this (a stub at PATCH_OFF2 is at most PATCH_OFF2 - a away)
 else:
+    PATCH_OFF2 = 0
+    LO_MAX = 0; HI_MIN = 0
     KEY_PAGE_OFF = (len(IMG) + 0x3FFF) & ~0x3FFF
     IMG.extend(bytes(0x4000))
     PATCH_OFF = (len(IMG) + 0xFFFF) & ~0xFFFF
@@ -105,13 +115,37 @@ KEYS = {'K18': 508, 'KTLS': 509, 'KTLR': 510, 'KGATE': 511}
 KEY_INDEX = {k: i for i, k in enumerate(('K18', 'KTLS', 'KTLR', 'KGATE'))}
 
 md = Cs(CS_ARCH_ARM64, CS_MODE_ARM); md.detail = True
-patch = bytearray(); fix = []; gates = []; stats = {}
+patch = bytearray(); patch2 = bytearray(); fix = []; gates = []; stats = {}   # patch = area LO (before the base; the only area when not TWO_AREA), patch2 = area HI (after the image; TWO_AREA only)
 tpbase = []   # DM_TARGET=linux: the patch offsets of every site's tp-base ADDI; the loader bakes the IE-TLS slot offset into its imm12
 def stat(k): stats[k] = stats.get(k, 0) + 1
-def here(): return PATCH_OFF + len(patch)
+_cur = patch   # the area the current stub is emitted into (rebound by select_area before each stub)
+def here(): return (PATCH_OFF if _cur is patch else PATCH_OFF2) + len(_cur)
 def emit(w, kind=None):
-    if kind: fix.append((len(patch), kind))
-    patch.extend(struct.pack('<I', w & 0xFFFFFFFF))
+    if kind: fix.append((len(_cur), kind))
+    _cur.extend(struct.pack('<I', w & 0xFFFFFFFF))
+def area_for(a):
+    """Which patch area serves a site at address a: 'lo' (before the base), 'hi' (after the image), or 'gap' (neither is within B range: far entry)."""
+    if not TWO_AREA: return 'lo'
+    if a < LO_MAX: return 'lo'
+    if a > HI_MIN: return 'hi'
+    return 'gap'
+def select_area(a):
+    """Point here()/emit() at the area serving the site at a; returns that area ('lo'/'hi'). A gap site has no area: the caller uses the far entry."""
+    global _cur
+    _cur = patch if area_for(a) != 'hi' else patch2
+    return 'hi' if _cur is patch2 else 'lo'
+_far_scratch = None   # far-return scratch register (an int) while a gap site's stub is emitted; None = plain B return
+_far_target = None    # far-return target address (the instruction after the relocated one); None = use the passed address
+_far_noret = False    # if True, ret_to emits nothing: the caller appends the relocated instruction and the far return itself
+def ret_to(addr):
+    """The return branch at the end of a stub: a single B, or (for a gap site's far stub) ADRP + ADD + BR through the far scratch register
+    (a plain ADRP + BR cannot land on an arbitrary address: ADRP only produces page-aligned addresses, so the low 12 bits need the ADD)."""
+    if _far_noret: return
+    if _far_scratch is None:
+        emit(B(here(), addr))
+    else:
+        tgt = _far_target if _far_target is not None else addr
+        emit(ADRP(_far_scratch, here(), tgt & ~0xFFF)); emit(ADDI(_far_scratch, _far_scratch, tgt & 0xFFF)); emit(BR(_far_scratch))
 
 # Where a thread's slots are (DM_TARGET). apple: Darwin's TSD, slot = tpidrro_el0 + key number * 8. android: tpidrro_el0 reads 0 for 64-bit Linux tasks and
 # bionic owns tpidr_el0, so each guest thread's slot block hangs off bionic's TLS_SLOT_APP (tpidr_el0[2], reserved for app use) and the key page holds offsets
@@ -127,7 +161,7 @@ def emit_tp(t):
     else: emit(MRS_TPIDRRO(t))
 
 def emit_key_addr(reg, kind):
-    fix.append((len(patch), kind)); emit(ADRP(reg, here(), KEY_PAGE_OFF)); emit(LDRX(reg, reg, KEY_INDEX[kind]))
+    fix.append((len(_cur), kind)); emit(ADRP(reg, here(), KEY_PAGE_OFF)); emit(LDRX(reg, reg, KEY_INDEX[kind]))
 
 def emit_slot_addr(base, key_reg, kind):
     emit_key_addr(key_reg, kind); emit(ADDR(base, base, key_reg))
@@ -176,16 +210,23 @@ def sp_delta(ins):
     assert not re.match(r'(sp|wsp),', ins.op_str), f'writes sp: {ins.address:x} {ins.op_str}'
     return 0
 
-def site_plain(ins):
-    S, T = pick(regs_in(ins))
+def site_plain(ins, reloc=None):
+    """reloc: the disassembled instruction at ins.address+4 (a gap site's far entry), executed here after the site instruction (x18 already
+    substituted to S) and before the write-back, so a later x18 use in it sees the site instruction's result; the stub then returns far to
+    ins.address+8 (ret_to uses _far_target). The scratch registers avoid the relocated instruction's registers too, and the far scratch register."""
+    avoid = regs_in(ins)
+    if reloc is not None: avoid |= regs_in(reloc)
+    if _far_scratch is not None: avoid.add(_far_scratch)
+    S, T = pick(avoid)
     dlt = sp_delta(ins)
     save = -16 if dlt == 0 else -112          # Instructions that modify sp write below sp, so the scratch save is placed deep in the reserved area
     assert dlt == 0 or dlt >= -96, f'sp delta {dlt} at {ins.address:x}'
     start = here()
     emit(STP(S, T, 31, save)); emit_tp(T); emit_slot_addr(T, S, 'K18'); emit(LDRX(S, T))
     emit(subst(ins, S))
+    if reloc is not None: emit(subst(reloc, S) if has18(reloc) else struct.unpack('<I', reloc.bytes)[0])
     emit(STRX(S, T))                 # Always write back: capstone can miss reporting a write (the adds w18 instance)
-    emit(LDP(S, T, 31, save - dlt)); emit(B(here(), ins.address + 4))
+    emit(LDP(S, T, 31, save - dlt)); ret_to(ins.address + 4)
     return start
 
 def site_sp(ins):
@@ -196,7 +237,7 @@ def site_sp(ins):
     emit(STP(S, T, 31, -16)); emit_tp(T); emit_slot_addr(T, S, 'K18'); emit(LDRX(S, T))
     emit(ADDI(T, 31, 0))             # mov T, sp (in add immediate, 31 is sp)
     emit(subst(ins, S))
-    emit(LDP(S, T, T, -16)); emit(B(here(), ins.address + 4))
+    emit(LDP(S, T, T, -16)); ret_to(ins.address + 4)
     return start
 
 def site_sp_align(ins, n):
@@ -206,7 +247,7 @@ def site_sp_align(ins, n):
     there it changes nothing; of the 22 games' modules on hand only Paper Mario's main has the form"""
     start = here()
     emit(ADDI(n, n, 15)); emit(0x927CEC00 | n << 5 | n)   # add xN, xN, #15; and xN, xN, #~15
-    emit(struct.unpack('<I', ins.bytes)[0]); emit(B(here(), ins.address + 4))
+    emit(struct.unpack('<I', ins.bytes)[0]); ret_to(ins.address + 4)
     return start
 
 def site_cond(ins):
@@ -221,7 +262,7 @@ def site_cond(ins):
     nw = ((w & 0xFF000000) | ((off & 0x7FFFF) << 5) | S) if m in ('cbz', 'cbnz') else ((w & 0xFFF80000) | ((off & 0x3FFF) << 5) | S)
     pc = here(); emit(nw)
     dd = dis(nw, pc); assert dd.mnemonic == m and dd.operands[-1].imm == taken
-    emit(LDP(S, T, 31, -16)); emit(B(here(), ins.address + 4))
+    emit(LDP(S, T, 31, -16)); ret_to(ins.address + 4)
     assert here() == taken
     emit(LDP(S, T, 31, -16)); emit(B(here(), tgt))
     return start
@@ -234,7 +275,7 @@ def site_pcrel(ins):
     pc = here(); emit(ADRP(S, pc, tgt))
     if ins.mnemonic == 'adr': emit(ADDI(S, S, tgt & 0xFFF))
     emit(STRX(S, T))
-    emit(LDP(S, T, 31, -16)); emit(B(here(), ins.address + 4))
+    emit(LDP(S, T, 31, -16)); ret_to(ins.address + 4)
     return start
 
 def site_br(ins, base, count):
@@ -295,7 +336,7 @@ def site_sysreg_read(ins, kind):
     tmp = 16 if N != 16 else 17
     start = here()
     emit(STUR(tmp, 31, -16)); emit_tp(N); emit_slot_addr(N, tmp, kind); emit(LDRX(N, N)); emit(LDUR(tmp, 31, -16))   # tmp is saved by borrowing the red zone
-    emit(B(here(), ins.address + 4))
+    ret_to(ins.address + 4)
     return start
 
 def site_tpidr_write(ins):
@@ -306,7 +347,7 @@ def site_tpidr_write(ins):
     tmp = next(x for x in (16, 17) if x not in (N, T))
     emit(STUR(tmp, 31, -24)); emit_tp(T); emit_slot_addr(T, tmp, 'KTLS'); emit(STRX(N, T)); emit(LDUR(tmp, 31, -24))
     emit(0xF85F0000 | (31 << 5) | T)           # ldur xT,[sp,#-16]
-    emit(B(here(), ins.address + 4))
+    ret_to(ins.address + 4)
     return start
 
 def emit_gate_call():
@@ -323,7 +364,7 @@ def site_gate(ins, kind, arg):
     emit(BLR(30))
     ret = here()
     emit(LDP_POST(29, 30, 31, 16))
-    emit(B(here(), ins.address + 4))
+    ret_to(ins.address + 4)
     gates.append((ret, kind, arg, ins.address))
     return start
 
@@ -340,7 +381,7 @@ def site_obs(off, oid, word):
     ret = here()
     emit(LDP_POST(29, 30, 31, 16))
     emit(word)
-    emit(B(here(), off + 4))
+    ret_to(off + 4)
     gates.append((ret, 'obs', oid, off))
     return start
 
@@ -407,7 +448,7 @@ def site_window(seg):
         try:
             emit(B(here(), t))
         except AssertionError:
-            print(f'{NAME}: window {lo:#x}..{hi:#x}: exit branch to {t:#x} out of range from {here():#x} (PATCH_OFF={PATCH_OFF:#x} TEXT_END={TEXT_END:#x} FAR={FAR} BIG_TEXT={BIG_TEXT} patch={len(patch):#x})', flush=True)
+            print(f'{NAME}: window {lo:#x}..{hi:#x}: exit branch to {t:#x} out of range from {here():#x} (PATCH_OFF={PATCH_OFF:#x} TEXT_END={TEXT_END:#x} FAR={FAR} BIG_TEXT={BIG_TEXT} patch={len(_cur):#x})', flush=True)
             raise
         emit(NOP)
     return start, lo, hi
@@ -987,8 +1028,94 @@ if far_into:   # functions analysed in pieces (pieces above): their far b / bl, 
     for at, tgt in tabjumps.items(): assert not any(t in win_mid or t in rmid_all for t in tgt), f'jump table target into a window or retry block {at:x}'
 
 def put_branch(at, to): struct.pack_into('<I', IMG, at, B(at, to))
+
+def pick_dead_scratch(off, avoid):
+    """A dead x9-x17 scratch register at off (an int), or None: from off on, the register is written before it is read, up to a bl (a call clobbers
+    x9-x17, so everything not yet read is dead there). Only straight-line code is followed: a branch, a blr or a ret before the bl leaves the
+    registers not yet resolved unproven. avoid: registers already spoken for (the relocated instruction's registers). Same walk as scratch_dead,
+    but per register instead of all-or-nothing."""
+    written, live = set(), set()
+    for a in range(off, min(off + 4 * 16, TEXT_END), 4):
+        ins = dis(struct.unpack_from('<I', IMG, a)[0], a)
+        if ins.mnemonic == 'bl':
+            for r in range(9, 18):
+                if r not in avoid and r not in live: return r
+            return None
+        if ins.mnemonic in ('b', 'br', 'blr', 'ret', 'cbz', 'cbnz', 'tbz', 'tbnz') or ins.mnemonic.startswith('b.'): break
+        rd, wr = regset(ins)
+        for r in rd:
+            n = num(r)
+            if n is not None and 9 <= n <= 17 and n not in written and n not in avoid: live.add(n)
+        written |= {num(r) for r in wr if num(r) is not None}
+    for r in range(9, 18):
+        if r not in avoid and r in written and r not in live: return r
+    return None
+
+def try_far_entry(a, k, arg, ins):
+    """A gap site's far entry (TWO_AREA only): replace [a, a+4] with ADRP + BR to a page-aligned stub in the nearer patch area, relocate the
+    instruction at a+4 into the stub (after the substituted site instruction), and return far to a+8. Returns True if installed, False if the
+    site cannot be done safely (the caller leaves it unrewritten and counts it). The entry needs a scratch register: a dead x9-x17, else x18
+    if the site writes it without reading it (its old value is dead)."""
+    global _far_scratch, _far_target, _far_noret, _cur
+    # Control-flow sites have exits a far stub cannot reach with a single branch (a conditional branch's taken target, a jump table's pads);
+    # only plain-style stubs (one return to the next instruction) can take the far entry.
+    if ins.mnemonic in ('br', 'blr', 'b', 'bl', 'ret', 'cbz', 'cbnz', 'tbz', 'tbnz') or ins.mnemonic.startswith('b.'): return False
+    if k not in ('x18', 'tpidr_r', 'tpidrro_r', 'tpidr_w', 'svc', 'cntpct', 'cntvct', 'sp_align'): return False
+    # The instruction at a+4 is overwritten by the entry's BR: it must exist, not belong to a window or retry block (already rewritten as
+    # part of one), and be relocatable (plain data-processing / arithmetic / load-store with no PC-relative component, no control flow, sp untouched).
+    if a + 4 >= TEXT_END or a + 4 in done: return False
+    reloc = dis(struct.unpack_from('<I', IMG, a + 4)[0], a + 4)
+    if reloc.mnemonic in ('adr', 'adrp', 'b', 'bl', 'br', 'blr', 'ret', 'cbz', 'cbnz', 'tbz', 'tbnz', 'svc') or reloc.mnemonic.startswith('b.') \
+            or (reloc.mnemonic.startswith('ldr') and '[' not in reloc.op_str): return False
+    try:
+        if sp_delta(reloc) != 0: return False
+    except AssertionError: return False
+    Rd = pick_dead_scratch(a, regs_in(reloc))
+    if Rd is None:
+        rd, wr = regset(ins)
+        if 'x18' in wr and 'x18' not in rd and 'w18' not in rd: Rd = 18
+        else: return False
+    # The stub goes in the nearer area, page-aligned so the entry's ADRP + BR lands on it exactly (ADRP only produces page-aligned addresses).
+    # Snapshot the area and the side tables: a failure below leaves a half-emitted stub behind, which is rolled back so repeated failures cannot bloat the area.
+    _cur = patch if a - LO_MAX < HI_MIN - a else patch2
+    snap = (len(_cur), len(gates), len(fix), len(tpbase))
+    while len(_cur) % 0x1000: _cur.extend(struct.pack('<I', NOP))
+    stub = here()
+    _far_scratch, _far_target = Rd, a + 8
+    def _rollback():
+        del _cur[snap[0]:]
+        del gates[snap[1]:]; del fix[snap[2]:]; del tpbase[snap[3]:]
+    try:
+        if k == 'x18' and not re.match(r'(sp|wsp),', ins.op_str) and ins.mnemonic not in ('adr', 'adrp'):
+            site_plain(ins, reloc=reloc)   # the relocated instruction runs before the write-back, so an x18 use in it sees the site's result
+        else:
+            # Other plain-style stubs: the relocated instruction must not use x18, so it can run after the restore (its registers are the original ones there).
+            if has18(reloc): _rollback(); return False
+            _far_noret = True
+            if k == 'x18' and ins.mnemonic in ('adr', 'adrp'): site_pcrel(ins)
+            elif k == 'x18': site_sp(ins)
+            elif k in ('tpidr_r', 'tpidrro_r'): site_sysreg_read(ins, 'KTLS' if k == 'tpidr_r' else 'KTLR')
+            elif k == 'tpidr_w': site_tpidr_write(ins)
+            elif k in ('svc', 'cntpct', 'cntvct'): site_gate(ins, k, arg)
+            elif k == 'sp_align': site_sp_align(ins, arg)
+            else: _rollback(); return False
+            _far_noret = False
+            emit(struct.unpack('<I', reloc.bytes)[0])
+            emit(ADRP(Rd, here(), (a + 8) & ~0xFFF)); emit(ADDI(Rd, Rd, (a + 8) & 0xFFF)); emit(BR(Rd))
+    except (AssertionError, RuntimeError):
+        _rollback(); return False
+    finally:
+        _far_scratch, _far_target, _far_noret = None, None, False
+    struct.pack_into('<I', IMG, a, ADRP(Rd, a, stub & ~0xFFF))
+    struct.pack_into('<I', IMG, a + 4, BR(Rd))
+    done.add(a); done.add(a + 4)   # the site and the relocated instruction are both rewritten (the latter inside the stub, not as a site of its own)
+    return True
+
 for wseg in list(windows):
     try:
+        if TWO_AREA and area_for(wseg[0].address) == 'gap':
+            raise AssertionError('window in the B gap: neither patch area is within +/-128 MB')
+        select_area(wseg[0].address)
         st, lo, hi = site_window(wseg); stat('window'); put_branch(lo, st)
     except AssertionError as e:
         # A window whose exit branch cannot reach its target (B is +/-128 MB) is
@@ -1001,6 +1128,9 @@ for wseg in list(windows):
         windows.remove(wseg)
 for parts in list(retries):
     try:
+        if TWO_AREA and area_for(parts[0][0][0].address) == 'gap':
+            raise AssertionError('retry window in the B gap: neither patch area is within +/-128 MB')
+        select_area(parts[0][0][0].address)
         st = site_retry_window(parts); stat('retry_window'); put_branch(parts[0][0][0].address, st)
     except AssertionError as e:
         print(f'{NAME}: retry window {parts[0][0][0].address:#x} skipped ({e})', flush=True)
@@ -1011,6 +1141,14 @@ for a in sorted(kinds):
     if a in done: continue
     k, arg = kinds[a]
     ins = dis(struct.unpack_from('<I', IMG, a)[0], a)
+    if k == 'ctr':   # replaced in place by a constant: DminLine = 4 (64-byte lines); movz xN, #4, lsl #16 (no stub, no branch: the gap does not matter)
+        assert arg != 18, f'{a:x} mrs x18, ctr_el0'
+        struct.pack_into('<I', IMG, a, 0xD2A00080 | arg); stat(k); continue
+    if TWO_AREA and area_for(a) == 'gap':
+        if try_far_entry(a, k, arg, ins): stat('gap_far')
+        else: print(f'{NAME}: gap site {a:#x} ({k} {ins.mnemonic} {ins.op_str}) skipped: no far entry (left unrewritten)', flush=True); stat('gap_skipped')
+        continue
+    select_area(a)
     if k == 'x18':
         m = ins.mnemonic
         if m == 'br' and a in tailcalls: st = site_br_call(ins); stat('br_call')
@@ -1027,9 +1165,6 @@ for a in sorted(kinds):
     elif k == 'svc': st = site_gate(ins, 'svc', arg); stat(k)
     elif k in ('cntpct', 'cntvct'): st = site_gate(ins, k, arg); stat(k)
     elif k == 'sp_align': st = site_sp_align(ins, arg); stat(k)
-    elif k == 'ctr':   # replaced in place by a constant: DminLine = 4 (64-byte lines); movz xN, #4, lsl #16
-        assert arg != 18, f'{a:x} mrs x18, ctr_el0'
-        struct.pack_into('<I', IMG, a, 0xD2A00080 | arg); stat(k); continue
     put_branch(a, st)
 
 def scratch_dead(off):
@@ -1046,6 +1181,7 @@ def scratch_dead(off):
     return False
 
 obs = list(PATCHES['OBS'].get(BUILD_ID, []))
+skipped_obs = []
 for off, oid, ow, why in obs:
     w = struct.unpack_from('<I', IMG, off)[0]
     assert f'{w:08x}' == ow, f'observation gate original instruction mismatch {off:#x}: {w:08x}'
@@ -1057,7 +1193,11 @@ for off, oid, ow, why in obs:
     after_bl = previous >> 26 == 0x25 or (previous == 0xd503201f and off in obs_calls)
     assert off in set(starts) or after_bl or scratch_dead(off), f'observation gate neither at a function entry, after a bl nor before a call with x9–x17 unread {off:#x}'
     assert off < TEXT_END and off not in kinds and not any(lo <= off < hi for wseg in windows for lo, hi in [(wseg[0].address, wseg[-1].address + 4)]), f'observation gate conflicts with a rewrite site {off:#x}'
+    if TWO_AREA and area_for(off) == 'gap':
+        print(f'{NAME}: observation gate {off:#x} skipped: in the B gap (no far entry for gates)', flush=True); stat('obs_gap_skipped'); skipped_obs.append((off, oid, ow, why)); continue
+    select_area(off)
     put_branch(off, site_obs(off, oid, w)); stat('obs')
+obs = [o for o in obs if o not in skipped_obs]   # a skipped gate is not installed: it does not go into obs.tsv either
 
 # ---- Frame step in whole vsyncs (the mains whose patch file has FRAME_STEP: The Legend of Zelda: Tears of the Kingdom 1.4.3, Breath of the Wild 1.9.0, Hyrule Warriors: Age of Calamity 1.3.0
 # and Paper Mario: The Thousand-Year Door 1.0.1; host only) ----
@@ -1266,16 +1406,16 @@ def spin_emit(g):
         n = nodes[a]; cpy[a] = here(); x = n['ins'][0]
         if n['kind'] == 'rmw':
             for y in n['ins'][:3]: emit(struct.unpack('<I', y.bytes)[0])
-            fixes.append((len(patch), n['ins'][3], a)); emit(0)         # retry: the copy's exclusive load
+            fixes.append((len(_cur), n['ins'][3], a)); emit(0)         # retry: the copy's exclusive load
         elif n['kind'] == 'pc':
             rd, tgt = num(spin_norm(x.reg_name(x.operands[0].reg))), x.operands[1].imm
             emit(ADRP(rd, here(), tgt))
             if x.mnemonic == 'adr': emit(ADDI(rd, rd, tgt & 0xFFF))
-        elif n['kind'] == 'br': fixes.append((len(patch), x, None)); emit(0)
+        elif n['kind'] == 'br': fixes.append((len(_cur), x, None)); emit(0)
         else: emit(struct.unpack('<I', x.bytes)[0])
         if not (n['kind'] == 'br' and x.mnemonic == 'b'):
             ft = a + 4 * len(n['ins'])
-            if not (i + 1 < len(R) and R[i + 1] == ft): fixes.append((len(patch), None, ft)); emit(0)   # the next instruction is not the next one copied
+            if not (i + 1 < len(R) and R[i + 1] == ft): fixes.append((len(_cur), None, ft)); emit(0)   # the next instruction is not the next one copied
     pause = here()
     emit(STP_PRE(29, 30, 31, -16)); emit_gate_call(); emit(BLR(30)); ret = here(); emit(LDP_POST(29, 30, 31, 16))
     gates.append((ret, 'spin', 0, T)); emit(B(here(), cpy[T]))
@@ -1283,34 +1423,44 @@ def spin_emit(g):
         if t not in tramp: tramp[t] = here(); emit(B(here(), t))
         return tramp[t]
     for idx, x, info in fixes:
-        pc = PATCH_OFF + idx
+        pc = (PATCH_OFF if _cur is patch else PATCH_OFF2) + idx
         if x is None: w = B(pc, cpy.get(info, info))
         elif info is not None: w = spin_rebranch(x, pc, cpy[info])
         else:
             t, cond = x.operands[-1].imm, x.mnemonic != 'b'
             d = pause if t == T and x.address in valid else cpy[t] if t in cpy and t != T else out(t) if cond else t
             w = spin_rebranch(x, pc, d)
-        struct.pack_into('<I', patch, idx, w)
+        struct.pack_into('<I', _cur, idx, w)
     for b in sorted(valid):   # the original back-edges enter the copy
         x = nodes[b]['ins'][0]
         if x.mnemonic == 'b': put_branch(b, cpy[T])
         else: st = here(); emit(spin_rebranch(x, here(), cpy[T])); emit(B(here(), b + 4)); put_branch(b, st)
     stat('spin')
 spin_regions = [g for g in (spin_region(T, spin_cand[T]) for T in sorted(spin_cand)) if g]   # all found on the unchanged image first: emitting patches back-edges
+if TWO_AREA:
+    for g in [g for g in spin_regions if area_for(g['T']) == 'gap']:
+        print(f"{NAME}: spin wait {g['T']:#x} skipped: in the B gap (the original loop runs unoptimized)", flush=True); stat('spin_gap_skipped')
+    spin_regions = [g for g in spin_regions if area_for(g['T']) != 'gap']
 spin_sites = [(g['T'], sorted(g['valid']), sum(len(g['nodes'][a]['ins']) for a in g['R'])) for g in spin_regions]
-for g in spin_regions: spin_emit(g)
+for g in spin_regions: select_area(g['T']); spin_emit(g)
 if os.environ.get('DM_SPIN_LIST'):
     for T, bes, n in spin_sites: print(f'{NAME} spin wait {T:#x} ({n} instructions), back-edges ' + ' '.join(f'{b:#x}' for b in bes))
 
 os.makedirs(outdir, exist_ok=True)
 P = lambda ext: os.path.join(outdir, f'{NAME}.{ext}')
 if FAR:   # patch area before the base: file = text + ro + data (padded to 16K) + patch area
-    if BIG_TEXT and len(patch) > FRONT - 0x4000 and 'DM_PATCH_FRONT' not in os.environ:
-        need = (len(patch) + 0x4000 + 0xFFFF) & ~0xFFFF
-        print(f'{NAME}: patch area of {len(patch):#x} bytes does not fit in {FRONT:#x} before the base; rewriting again with {need:#x}', flush=True)
-        os.execve(sys.executable, [sys.executable] + sys.argv, dict(os.environ, DM_PATCH_FRONT=hex(need)))
-    assert len(patch) <= FRONT - 0x4000, f'patch area of {len(patch):#x} bytes does not fit in the {FRONT:#x} before the base'
-    open(P('patched.bin'), 'wb').write(IMG + bytearray(FILE_IMAGE_LEN - len(IMG)) + patch)
+    if TWO_AREA:
+        # Two areas: file = image (FILE_IMAGE_LEN) + area LO + area HI. Each area is checked on its own; the HI area has no size cap (it grows
+        # after the image), and the LO area is not grown by the DM_PATCH_FRONT retry (a bigger front would push it further from the low code).
+        assert len(patch) <= FRONT - 0x4000, f'patch area LO of {len(patch):#x} bytes does not fit in the {FRONT:#x} before the base'
+        open(P('patched.bin'), 'wb').write(IMG + bytearray(FILE_IMAGE_LEN - len(IMG)) + patch + patch2)
+    else:
+        if BIG_TEXT and len(patch) > FRONT - 0x4000 and 'DM_PATCH_FRONT' not in os.environ:
+            need = (len(patch) + 0x4000 + 0xFFFF) & ~0xFFFF
+            print(f'{NAME}: patch area of {len(patch):#x} bytes does not fit in {FRONT:#x} before the base; rewriting again with {need:#x}', flush=True)
+            os.execve(sys.executable, [sys.executable] + sys.argv, dict(os.environ, DM_PATCH_FRONT=hex(need)))
+        assert len(patch) <= FRONT - 0x4000, f'patch area of {len(patch):#x} bytes does not fit in the {FRONT:#x} before the base'
+        open(P('patched.bin'), 'wb').write(IMG + bytearray(FILE_IMAGE_LEN - len(IMG)) + patch)
 else:
     open(P('patched.bin'), 'wb').write(IMG + bytearray(PATCH_OFF - len(IMG)) + patch)
 import hashlib
@@ -1319,6 +1469,7 @@ with open(os.path.join(outdir, 'build_src.sha256'), 'w') as f:   # the same for 
 with open(P('fixups.tsv'), 'w') as f:
     f.write(f'# PATCH_OFF\t{PATCH_OFF:#x}\n# KEY_PAGE_OFF\t{KEY_PAGE_OFF:#x}\n# KEY_PAGE_SIZE\t0x4000\n# TEXT_END\t{TEXT_END:#x}\n# RO_OFF\t{RO_OFF:#x}\n# DATA_OFF\t{DATA_OFF:#x}\n')
     if FAR: f.write(f'# IMAGE_SIZE\t{IMAGE_SIZE:#x}\n# FILE_IMAGE_LEN\t{FILE_IMAGE_LEN:#x}\n')   # patch area before the base (negative PATCH_OFF): whole image size, length of the image part of the file
+    if TWO_AREA: f.write(f'# PATCH_OFF2\t{PATCH_OFF2:#x}\n# PATCH_LO_LEN\t{len(patch):#x}\n')   # second patch area (after the image) and area LO's exact length, so the loader can split the file
     for k in KEY_INDEX: f.write(f'# KEY_{k}_IDX\t{KEY_INDEX[k]}\n')
     if FS_STATE_OFF: f.write(f'# FPS_STATE_OFF\t{FS_STATE_OFF:#x}\n')   # frame step state page (FRAME_STEP): the loader writes the target fps there
     if RENDER_SCALE: f.write('# RENDER_SCALE\t1\n')   # a render-scale stub reads state +0x10 (the loader ignores the key; dm/games/settings.py offers the setting by it)
@@ -1343,4 +1494,5 @@ with open(P('obs.tsv'), 'w') as f:
     f.write(f'# BUILD_ID\t{BUILD_ID}\n')
     for off, oid, ow, why in obs: f.write(f'{off:#x}\t{oid}\t{ow}\t{why}\n')
 print(NAME, stats, 'cuts', len(cuts), 'obs', len(obs), 'patch', len(patch), 'PATCH_OFF', hex(PATCH_OFF), 'slot_refs', len(fix), 'gates', len(gates))
+if TWO_AREA: print(NAME, 'patch2', len(patch2), 'PATCH_OFF2', hex(PATCH_OFF2), 'gap_far', stats.get('gap_far', 0), 'gap_skipped', stats.get('gap_skipped', 0))
 if DATA_BLOCKS: print(NAME, 'data blocks left alone:', ', '.join(f'{s:#x}..{e:#x}' for s, e in DATA_BLOCKS))
