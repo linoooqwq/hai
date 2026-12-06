@@ -45,6 +45,9 @@ void dm_haptics_android_device_player(int player, int id) {   // the controller 
     if (player < 0 || player >= DM_PLAYERS) return;
     pthread_mutex_lock(&g_mu); if (id != g_dev[player]) { g_dev[player] = id; g_dev_new = 1; pthread_cond_signal(&g_cv); } pthread_mutex_unlock(&g_mu);
 }
+void dm_haptics_android_device(int id) {   // the standalone front's rumble (front_android.c): player 1's controller; -1 the device's own body
+    dm_haptics_android_device_player(0, id);
+}
 void dm_haptics_android_set(int on) { atomic_store(&g_on, on != 0); pthread_mutex_lock(&g_mu); pthread_cond_signal(&g_cv); pthread_mutex_unlock(&g_mu); }
 
 static JNIEnv *E;
@@ -201,7 +204,7 @@ static void *haptics_thread(void *a) {
     }
     return NULL;
 }
-void dm_haptics_android_start(JNIEnv *E, JavaVM *vm, jobject actctx, int on) {
+void dm_haptics_android_start(JavaVM *vm, JNIEnv *E, jobject actctx, int on) {
     // the context object (the NativeActivity, or the player's GameActivity): the haptics thread reaches it after
     // this call returns, so it goes into a global reference here (the call runs on Java's thread)
     g_vm = vm;

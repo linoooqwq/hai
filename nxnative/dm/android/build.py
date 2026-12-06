@@ -93,7 +93,7 @@ for sh in sorted(p for p in (DM / 'android/shaders').iterdir() if p.suffix in ('
 def srcs(*globs): return [p for g in globs for p in sorted(DM.glob(g))]
 HOST = [p for p in srcs('host/*.c') if p.name not in ('hle_movie_avc.c',)]   # VideoToolbox: dm/android/movie_avc.c instead
 GFX = srcs('gfx/*.c', 'gfx/nvn/*.c', 'gfx/tex/*.c')
-PORT = [p for p in srcs('android/compat/*.c', 'android/*.c') if not (p.name == 'gfx_null.c' and a.gfx != 'null') and not ((p.name.startswith('gfx_vk') or p.name == 'gl_android.c') and a.gfx != 'vk') and not p.name in ('jni_android.c', 'dm_framegen.c', 'vka_shim.c', 'front_android.c')]   # one graphics backend; GLES presents through Vulkan and is not part of a null NVN tool; jni_android.c goes into --play's link, dm_framegen.c + vka_shim.c into every target's (their list below); front_android.c is upstream's APK front, the player front (front_player.c) replaces it
+PORT = [p for p in srcs('android/compat/*.c', 'android/*.c') if not (p.name == 'gfx_null.c' and a.gfx != 'null') and not ((p.name.startswith('gfx_vk') or p.name == 'gl_android.c') and a.gfx != 'vk') and not p.name in ('jni_android.c', 'dm_framegen.c', 'vka_shim.c', 'front_android.c')]   # one graphics backend; GLES presents through Vulkan and is not part of a null NVN tool; jni_android.c goes into --play's link, dm_framegen.c + vka_shim.c into every target's (their list below); front_android.c is the standalone APK's front, linked only for --lib (it and front_player.c both define the front's symbols, so --lib swaps it in and drops front_player.c)
 ASM = srcs('host/entry.S', 'gfx/nvn/nvn_entry.S', 'gfx/nvn/nvn_thunks.S')
 VPX = srcs('third_party/libvpx/**/*.c')
 ZSTD = srcs('third_party/zstd/zstddeclib.c')   # zstd's decompressor: the shader bundle's SPIR-V (gfx_vk_shader.c bundle_spv)
@@ -145,11 +145,13 @@ def build(files):
 # the frame generation travels with every target (the present calls it); its GPL chain only when built in. The null device has no present, so it takes neither
 all_files = HOST + GFX + PORT + ASM + ([] if a.gfx == 'null' else srcs('android/dm_framegen.c')) + (srcs('android/lsfg/*.c', 'android/vka_shim.c') if not a.no_lsfg else [])
 PLAYS = srcs('android/jni_android.c')   # the player's JNI entry: compiled always (the errors surface here too), linked only for --play
+FRONT = srcs('android/front_android.c')   # the standalone APK's front (NativeActivity): compiled always, linked only for --lib (the --lib link drops front_player.c, whose symbols it replaces)
 objs, failed = build(all_files)
 pobjs, pfailed = build(PLAYS)
+fobjs, ffailed = build(FRONT)
 vobjs, vfailed = build(VPX + ZSTD)
-failed += pfailed + vfailed
-print(f'compiled {len(all_files) + len(PLAYS) + len(VPX) + len(ZSTD)} sources, {len(failed)} failed' + (': ' + ', '.join(str(f.relative_to(DM)) for f in failed) if failed else ''))
+failed += pfailed + ffailed + vfailed
+print(f'compiled {len(all_files) + len(PLAYS) + len(FRONT) + len(VPX) + len(ZSTD)} sources, {len(failed)} failed' + (': ' + ', '.join(str(f.relative_to(DM)) for f in failed) if failed else ''))
 if failed and not a.keep_going: sys.exit(1)
 if a.only_compile: sys.exit(1 if failed else 0)
 
@@ -178,7 +180,8 @@ if a.exe:
     print(r.stderr.strip() if r.returncode else f'linked {out / "dmhost"}', file=sys.stderr if r.returncode else sys.stdout)
     if r.returncode: sys.exit(1)
 if a.lib:
-    r = link(LDFLAGS + ['-shared', '-Wl,-soname,libdmhost.so', '-o', str(out / 'libdmhost.so')] + [str(o) for o in objs + vobjs] + LIBS, 'libdmhost')
+    lib_objs = [o for o in objs if o.name != 'android_front_player.c.o'] + fobjs   # the standalone front replaces the player front (both define dm_front_root, dm_menu_state, ...)
+    r = link(LDFLAGS + ['-shared', '-Wl,-soname,libdmhost.so', '-o', str(out / 'libdmhost.so')] + [str(o) for o in lib_objs + vobjs] + LIBS, 'libdmhost')
     print(r.stderr.strip() if r.returncode else f'linked {out / "libdmhost.so"}', file=sys.stderr if r.returncode else sys.stdout)
     if r.returncode: sys.exit(1)
     if a.release:   # the static symbol table goes too (the dynamic one stays: ANativeActivity_onCreate)
