@@ -287,6 +287,11 @@
     <string name="drawer_group_pad">Gamepad</string>
     <string name="drawer_group_motion">Motion</string>
     <string name="drawer_group_display">Display</string>
+    <string name="drawer_sr">Super resolution</string>
+    <string name="drawer_sr_hint">Only takes effect when the picture is upscaled by at least 1/16.</string>
+    <string name="drawer_stretch">Fill screen</string>
+    <string name="drawer_stretch_hint">The tablet is 16:10 and the game is 16:9, so filling the screen makes the picture slightly wider.</string>
+    <string name="drawer_sharpness">Sharpness</string>
     <string name="drawer_external_display">External display</string>
     <string name="drawer_external_hint">The game goes to the wired display; this phone becomes the gamepad.</string>
     <string name="drawer_external_no_display">No wired display is attached - plug one into the USB-C port.</string>
@@ -717,6 +722,7 @@
     <string name="drawer_tab_players">Players</string>
     <string name="drawer_group_players">Players</string>
     <string name="drawer_tab_cheats">Cheats</string>
+    <string name="drawer_tab_display">Display</string>
     <string name="drawer_group_cheats">Cheats</string>
     <string name="drawer_cheats_master">Use cheats</string>
     <string name="drawer_cheats_master_hint">Community cheat codes for this game</string>

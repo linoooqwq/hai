@@ -16,6 +16,8 @@ object Native {
     const val FRONT_CAPS_PERF = 2
     /** 能力位：宿主能接第二个窗口（游戏到外接屏上，手机当手柄） */
     const val FRONT_CAPS_EXTERNAL = 4
+    /** 能力位：宿主有画面页（超分、铺满屏幕、锐度；老宿主没有这个入口） */
+    const val FRONT_CAPS_DISPLAY = 8
 
     @JvmStatic external fun start(pack: String, internal: String, titleId: String?, dpi: Int, env: Array<String>, ctx: Context): Boolean
     @JvmStatic external fun setSurface(surface: Surface?)

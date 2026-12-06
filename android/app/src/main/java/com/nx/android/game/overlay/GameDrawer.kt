@@ -36,11 +36,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -123,6 +125,7 @@ enum class DrawerTab(@StringRes val label: Int, val icon: ImageVector) {
     AUDIO(R.string.drawer_tab_audio, Icons.AutoMirrored.Filled.VolumeUp),
     PLAYERS(R.string.drawer_tab_players, Icons.Filled.Groups),
     CHEATS(R.string.drawer_tab_cheats, Icons.Filled.Extension),
+    DISPLAY(R.string.drawer_tab_display, Icons.Filled.Tv),
 }
 
 /**
@@ -218,6 +221,13 @@ fun GameDrawer(
                 var cheatsMasterOn by remember { mutableStateOf(cheatsMaster()) }
                 // 宿主那边可能自己关掉一条（比如它要改游戏的代码，跑一次就关了），所以开着抽屉时每次轮询都读一遍
                 var cheatList by remember { mutableStateOf(if (cheatsSupported) parseCheats(cheatsGet.getOrDefault("")) else emptyList()) }
+                // 画面页：超分、铺满屏幕、锐度（宿主自己的设置，存进包的 settings.txt）。老宿主没有 DISPLAY 能力位，
+                // 那一页整个不显示（点了也动不了的开关不该出现）
+                val displaySupported = remember { runCatching { Native.frontCaps() }.getOrDefault(0) and Native.FRONT_CAPS_DISPLAY != 0 }
+                var srOn by remember { mutableStateOf(if (displaySupported) runCatching { Native.menuGet(5) }.getOrDefault(0) != 0 else false) }
+                var stretchOn by remember { mutableStateOf(if (displaySupported) runCatching { Native.menuGet(6) }.getOrDefault(0) != 0 else false) }
+                var sharpness by remember { mutableIntStateOf(if (displaySupported) runCatching { Native.menuGet(7) }.getOrDefault(0) else 0) }
+                val tabs = remember(displaySupported) { if (displaySupported) DrawerTab.entries else DrawerTab.entries.filter { it != DrawerTab.DISPLAY } }
                 var tick by remember { mutableIntStateOf(0) }
                 LaunchedEffect(open) {   // 打开期间 2 Hz 轮询宿主的状态串与帧率档位
                     while (open) {
@@ -237,6 +247,12 @@ fun GameDrawer(
                             runCatching { cheatList = parseCheats(Native.cheatsList()) }
                             cheatsMasterOn = cheatsMaster()
                         }
+                        // 画面：每次都读（宿主那边只通过这个抽屉改，但读回来才跟设置文件一致）
+                        if (displaySupported) runCatching {
+                            srOn = Native.menuGet(5) != 0
+                            stretchOn = Native.menuGet(6) != 0
+                            sharpness = Native.menuGet(7)
+                        }
                         tick++
                         delay(500)
                     }
@@ -254,14 +270,14 @@ fun GameDrawer(
                         Column(Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 14.dp)) {
                             var tab by remember { mutableIntStateOf(0) }
                             // 顶部的页签行：图标在上、文字在下，选中项下面一条滑动的短杠
-                            DrawerTabBar(tab) { tab = it; AppLog.line("drawer: the tab -> ${DrawerTab.entries[it].name}") }
+                            DrawerTabBar(tabs, tab) { tab = it; AppLog.line("drawer: the tab -> ${tabs[it].name}") }
                             Spacer(Modifier.height(10.dp))
                             // 内容页：滚动，占据动作行之上的全部空间（动作行在本列底部，不可能被挤出）
                             Column(
                                 Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                when (DrawerTab.entries[tab]) {
+                                when (tabs[tab]) {
                                     // 性能页：帧率档位、GPU 提频与底座模式（都是性能取舍，与帧生成无关）
                                     DrawerTab.PERF -> PerfRows(ratePin, onRatePin, rateSupported,
                                         turboSupported, turboMode, { mode -> turboMode = mode; Native.gpuTurboSet(mode) })
@@ -291,6 +307,10 @@ fun GameDrawer(
                                     DrawerTab.CHEATS -> CheatRows(cheatList, cheatsMasterOn, cheatsSupported,
                                         cheatStatus(), { on -> cheatsMasterOn = on; onCheatsMaster(on) },
                                         onCheatToggle, onCheatsDownload)
+                                    // 画面页：超分、铺满屏幕、锐度（宿主那边跑，App 只显示与下发）
+                                    DrawerTab.DISPLAY -> DisplayRows(srOn, { on -> srOn = on; Native.menuSet(5, if (on) 1.0 else 0.0) },
+                                        stretchOn, { on -> stretchOn = on; Native.menuSet(6, if (on) 1.0 else 0.0) },
+                                        sharpness, { v -> sharpness = v; Native.menuSet(7, v.toDouble()) })
                                 }
                             }
                             Spacer(Modifier.height(8.dp))
@@ -323,7 +343,7 @@ fun GameDrawer(
  * 页签一行放不下就横着滚——短杠画在滚动内容里，跟着一起滚，不用另外算偏移。
  */
 @Composable
-private fun DrawerTabBar(selected: Int, onSelect: (Int) -> Unit) {
+private fun DrawerTabBar(tabs: List<DrawerTab>, selected: Int, onSelect: (Int) -> Unit) {
     val density = LocalDensity.current
     // 每个瓦片在滚动行里的位置与宽度：短杠照着选中瓦片走
     val bounds = remember { mutableStateMapOf<Int, Rect>() }
@@ -346,7 +366,7 @@ private fun DrawerTabBar(selected: Int, onSelect: (Int) -> Unit) {
     )
     Box(Modifier.horizontalScroll(rememberScrollState())) {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            for ((i, t) in DrawerTab.entries.withIndex()) {
+            for ((i, t) in tabs.withIndex()) {
                 DrawerTabTile(t, selected == i, onClick = { onSelect(i) }, onBounds = { bounds[i] = it })
             }
         }
@@ -847,6 +867,34 @@ private fun OpacityRow(opacity: Int, onChange: (Int) -> Unit) {
         }
         Slider(value = opacity.toFloat(), valueRange = 10f..100f,
                onValueChange = { onChange(it.toInt()) },
+               modifier = Modifier.padding(start = 30.dp))
+    }
+}
+
+/** 画面页：超分、铺满屏幕、锐度（宿主自己的设置，即改即生效并存进包的 settings.txt） */
+@Composable
+private fun DisplayRows(
+    srOn: Boolean, onSr: (Boolean) -> Unit,
+    stretchOn: Boolean, onStretch: (Boolean) -> Unit,
+    sharpness: Int, onSharpness: (Int) -> Unit,
+) {
+    GroupLabel(stringResource(R.string.drawer_group_display))
+    ToggleRow(Icons.Filled.AutoAwesome, stringResource(R.string.drawer_sr), stringResource(R.string.drawer_sr_hint), srOn) { onSr(it) }
+    ToggleRow(Icons.Filled.Fullscreen, stringResource(R.string.drawer_stretch), stringResource(R.string.drawer_stretch_hint), stretchOn) { onStretch(it) }
+    // 锐度：SGSR 自带的锐化（不是另外的锐化 pass），只在超分开着时有效；关着时滑杆灰着，按不动
+    val dim = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+    Column {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.Tune, null,
+                tint = if (srOn) MaterialTheme.colorScheme.onSurfaceVariant else dim, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(12.dp))
+            Text(stringResource(R.string.drawer_sharpness), style = MaterialTheme.typography.bodyMedium,
+                color = if (srOn) MaterialTheme.colorScheme.onSurface else dim, modifier = Modifier.weight(1f))
+            Text("$sharpness%", style = MaterialTheme.typography.bodySmall,
+                color = if (srOn) MaterialTheme.colorScheme.onSurfaceVariant else dim)
+        }
+        Slider(value = sharpness.toFloat(), valueRange = 0f..100f, steps = 3, enabled = srOn,
+               onValueChange = { onSharpness(((it + 12) / 25).toInt() * 25) },
                modifier = Modifier.padding(start = 30.dp))
     }
 }

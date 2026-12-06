@@ -286,6 +286,11 @@
     <string name="drawer_group_pad">手柄</string>
     <string name="drawer_group_motion">体感</string>
     <string name="drawer_group_display">画面</string>
+    <string name="drawer_sr">超分</string>
+    <string name="drawer_sr_hint">只有画面放大 1/16 以上时才生效。</string>
+    <string name="drawer_stretch">铺满屏幕</string>
+    <string name="drawer_stretch_hint">平板是 16:10、游戏是 16:9，铺满后画面会稍宽一点。</string>
+    <string name="drawer_sharpness">锐度</string>
     <string name="drawer_external_display">外接屏</string>
     <string name="drawer_external_hint">游戏画到接上的显示器上，手机当手柄。</string>
     <string name="drawer_external_no_display">没有接上显示器 —— 插一个到 USB-C 上。</string>
@@ -716,6 +721,7 @@
     <string name="drawer_tab_players">玩家</string>
     <string name="drawer_group_players">玩家</string>
     <string name="drawer_tab_cheats">金手指</string>
+    <string name="drawer_tab_display">画面</string>
     <string name="drawer_group_cheats">金手指</string>
     <string name="drawer_cheats_master">使用金手指</string>
     <string name="drawer_cheats_master_hint">这个游戏的社区金手指</string>
