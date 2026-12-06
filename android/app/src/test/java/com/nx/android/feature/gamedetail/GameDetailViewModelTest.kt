@@ -3,7 +3,13 @@ package com.nx.android.feature.gamedetail
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
 import android.net.Uri
+import com.nx.android.appstate.ExportState
 import com.nx.android.data.saves.SaveIo
+import com.nx.android.domain.ApkMeta
+import com.nx.android.domain.ChannelState
+import com.nx.android.domain.GameApkExport
+import com.nx.android.domain.GameApkExportService
+import com.nx.android.domain.GameRef
 import com.nx.android.domain.playback.RunOptionsRepository
 import com.nx.android.domain.playback.RunOptionsSnapshot
 import com.nx.android.domain.saves.SaveRepository
@@ -29,8 +35,10 @@ class GameDetailViewModelTest {
         val options = FakeRunOptionsRepository()
         val store = ViewModelStore()
         try {
-            val first = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(), options)
-            val second = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(), options)
+            val first = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(), options,
+                FakeExportService(), ExportState(), FakeApkMetaStore())
+            val second = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(), options,
+                FakeExportService(), ExportState(), FakeApkMetaStore())
             store.put("detail-one", first)
             store.put("detail-two", second)
             val firstPack = File("/games/one")
@@ -83,6 +91,27 @@ class GameDetailViewModelTest {
     private class FakeSaveIo : SaveIo {
         override fun target(uri: Uri): SaveTarget = throw UnsupportedOperationException()
         override fun source(uri: Uri): SaveSource = throw UnsupportedOperationException()
+    }
+
+    /** The export is not what this test is about: it only has to be there. */
+    private class FakeExportService : GameApkExportService {
+        override fun export(game: GameRef, meta: ApkMeta,
+                            onProgress: (GameApkExport.Progress) -> Unit,
+                            log: (String) -> Unit): GameApkExport.Result = GameApkExport.Result(false, "not_used")
+        override fun channel(): ChannelState = ChannelState.OFF
+        override fun moveData(game: GameRef, packageName: String,
+                              onProgress: (GameApkExport.Progress) -> Unit,
+                              log: (String) -> Unit): Boolean = false
+    }
+
+    /** 导出身份的假存取：内存里一份，够预填与保存的用例 */
+    private class FakeApkMetaStore : com.nx.android.domain.ApkMetaStore {
+        private var saved: ApkMeta? = null
+        private val used = mutableListOf<String>()
+        override fun read(titleId: String): ApkMeta? = saved
+        override fun write(titleId: String, meta: ApkMeta) { saved = meta }
+        override fun usedVersions(titleId: String): List<String> = used
+        override fun recordUsed(titleId: String, versionName: String) { used.add(0, versionName) }
     }
 
     private companion object {

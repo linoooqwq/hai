@@ -120,6 +120,17 @@ def _parser():
     hs.add_argument('--package', default='', help='the app (default: the only ported game installed)')
     hs.add_argument('--device', default='', help='adb serial (default: the configured device, else the only one)')
     hs.add_argument('--jobs', type=int, default=os.cpu_count() or 8); hs.add_argument('--json', action='store_true')
+    ea = sub.add_parser('export-apk', help='a ported game as a standalone APK: the host built for a NativeActivity of its own, packed with the game (the app exports the data folder first)')
+    ea.add_argument('data', help='the data pack folder (<App>-data, exported from the app)')
+    ea.add_argument('--out', required=True, help='the APK to write')
+    ea.add_argument('--key', required=True, help="the signing key (the app's export-signing-key.json)")
+    ea.add_argument('--driver', help="a Vulkan driver library (.so) to pack in the APK instead of the device's own driver")
+    ea.add_argument('--vercode-offset', type=int, default=0,
+                    help='lift the versionCode this many above the game\'s version, when the game was exported before')
+    ea.add_argument('--package', default='', help="the APK's package instead of the manifest's (a test install beside another build of the game)")
+    ea.add_argument('--version-name', default='', help="the version the player sees (default: the game's display version)")
+    ea.add_argument('--jobs', type=int, default=os.cpu_count() or 8)
+    ea.add_argument('--progress', choices=('text', 'json'), default='text', help='how the progress is reported')
     return ap
 
 
@@ -467,8 +478,31 @@ def cmd_driver(a):   # porter driver and porter host: the installed APK rebuilt 
     return 0
 
 
+def cmd_export_apk(a):
+    from porter.export_apk import export
+    def emit(message):
+        if a.progress == 'json': print(json.dumps({'ev': 'say', 'msg': message}), flush=True)
+        else: print(message, flush=True)
+    def stage(k, n, name):
+        if a.progress == 'json': print(json.dumps({'ev': 'stage', 'k': k, 'n': n, 'name': name}), flush=True)
+    try:
+        stage(1, 2, 'Build the host')
+        result = export(Path(a.data), Path(a.out), Path(a.key),
+                        driver=Path(a.driver) if a.driver else None,
+                        vercode_offset=a.vercode_offset, package=a.package or None,
+                        version_name=a.version_name or None, jobs=a.jobs, emit=emit)
+        stage(2, 2, 'Pack the APK')
+        if a.progress == 'json': print(json.dumps({'ev': 'result', **result}), flush=True)
+        else: emit('APK: ' + result['apk'])
+        return 0
+    except KeyboardInterrupt:
+        emit('[RED] The export was cancelled. Nothing was installed.'); return 130
+    except Exception as error:
+        emit(f'[RED] {error}'); return 1
+
+
 def main(argv):
     if hasattr(sys.stdout, 'reconfigure'): sys.stdout.reconfigure(encoding='utf-8', errors='replace')   # game names and progress bars on a Windows console
     _clean_staged_tree()
     a = _parser().parse_args(argv)
-    return {'doctor': cmd_doctor, 'profiles': cmd_profiles, 'inspect': cmd_inspect, 'port': cmd_port, 'rebuild-runtime': cmd_rebuild_runtime, 'install': cmd_install, 'devices': cmd_devices, 'tools': cmd_tools, 'config': cmd_config, 'saves': cmd_saves, 'driver': cmd_driver, 'host': cmd_driver}[a.cmd](a)
+    return {'doctor': cmd_doctor, 'profiles': cmd_profiles, 'inspect': cmd_inspect, 'port': cmd_port, 'rebuild-runtime': cmd_rebuild_runtime, 'install': cmd_install, 'devices': cmd_devices, 'tools': cmd_tools, 'config': cmd_config, 'saves': cmd_saves, 'driver': cmd_driver, 'host': cmd_driver, 'export-apk': cmd_export_apk}[a.cmd](a)

@@ -4,9 +4,12 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import com.nx.android.appstate.ExportState
 import com.nx.android.core.storage.AppPaths
 import com.nx.android.data.Configs
 import com.nx.android.data.saves.SaveIo
+import com.nx.android.domain.ApkMetaStore
+import com.nx.android.domain.GameApkExportService
 import com.nx.android.domain.saves.SaveRepository
 import com.nx.android.domain.playback.RunOptionsRepository
 import com.nx.android.domain.playback.RunOptionsSnapshot
@@ -35,6 +38,12 @@ class GameDetailViewModel @Inject constructor(
     val saveRepository: SaveRepository,
     val saveIo: SaveIo,
     private val runOptionsRepository: RunOptionsRepository,
+    /** The export of a finished port as a game of its own (an APK the player installs). */
+    val exportService: GameApkExportService,
+    /** 那口导出状态：活儿在前台 ExportService 里跑，界面从这口看进度与结果 */
+    val exportState: ExportState,
+    /** 导出身份（包名/作者/邮箱/描述）按 titleId 存着，弹框打开自动预填 */
+    val apkMetaStore: ApkMetaStore,
     // Hilt 总会提供真的 AppPaths；可空 + 默认只是为了 JVM 测试能直接构造（它们不碰构建核心）
     private val paths: AppPaths? = null,
 ) : ViewModel() {
