@@ -68,6 +68,9 @@ else:
     KEY_PAGE_OFF = (len(IMG) + 0x3FFF) & ~0x3FFF
     IMG.extend(bytes(0x4000))
     PATCH_OFF = (len(IMG) + 0xFFFF) & ~0xFFFF
+# 1(c): the far-entry stubs live in a third area (patch3) past the plain HI stubs, at PATCH_FAR_OFF = PATCH_OFF2 + _PLAIN_HI_BUDGET (set below,
+# once kinds is classified). 0 until then; 0 = no far area (single-area modules).
+PATCH_FAR_OFF = 0
 
 # ---- Registered patches of particular builds, keyed by NSO build ID: dm/tools/sdk_patches.py (Nintendo SDK module builds, which several games can ship) and dm/games/<id>/patches.py
 # (a game's own modules: its profile's builds). Every file is loaded, whatever the game, so a module gets the patches of its build wherever it comes from; a build ID claimed twice stops the rewrite.
@@ -115,11 +118,11 @@ KEYS = {'K18': 508, 'KTLS': 509, 'KTLR': 510, 'KGATE': 511}
 KEY_INDEX = {k: i for i, k in enumerate(('K18', 'KTLS', 'KTLR', 'KGATE'))}
 
 md = Cs(CS_ARCH_ARM64, CS_MODE_ARM); md.detail = True
-patch = bytearray(); patch2 = bytearray(); fix = []; gates = []; stats = {}   # patch = area LO (before the base; the only area when not TWO_AREA), patch2 = area HI (after the image; TWO_AREA only)
+patch = bytearray(); patch2 = bytearray(); patch3 = bytearray(); fix = []; gates = []; stats = {}   # patch = area LO (before the base; the only area when not TWO_AREA), patch2 = area HI (plain stubs after the image; TWO_AREA only), patch3 = far-entry stubs past patch2 (TWO_AREA only)
 tpbase = []   # DM_TARGET=linux: the patch offsets of every site's tp-base ADDI; the loader bakes the IE-TLS slot offset into its imm12
 def stat(k): stats[k] = stats.get(k, 0) + 1
 _cur = patch   # the area the current stub is emitted into (rebound by select_area before each stub)
-def here(): return (PATCH_OFF if _cur is patch else PATCH_OFF2) + len(_cur)
+def here(): return (PATCH_OFF if _cur is patch else PATCH_OFF2 if _cur is patch2 else PATCH_FAR_OFF) + len(_cur)
 def emit(w, kind=None):
     if kind: fix.append((len(_cur), kind))
     _cur.extend(struct.pack('<I', w & 0xFFFFFFFF))
@@ -129,10 +132,12 @@ def area_for(a):
     """Which patch area serves a site at address a: 'lo' (before the base), 'hi' (after the image), or 'gap' (neither is within B range: far entry).
     The check uses the areas' CURRENT fill, not the fixed LO_MAX / HI_MIN boundaries: area HI's stubs are emitted at PATCH_OFF2 + len(patch2) and drift
     away from the code as HI fills, so a site near HI_MIN is in range while HI is empty but out of range once it fills (a plain site there then died
-    in ret_to's B). Area LO's stubs only move toward the code as LO fills, but the same live check is applied for symmetry."""
+    in ret_to's B). Area LO's stubs only move toward the code as LO fills, but the same live check is applied for symmetry.
+    Area HI holds plain stubs only, under a fixed budget (_PLAIN_HI_BUDGET): far-entry stubs live in a third area past it (PATCH_FAR_OFF), so the
+    far fill can never push a plain HI stub out of B range. A plain site past the budget answers 'gap' and takes the far entry instead."""
     if not TWO_AREA: return 'lo'
     if a - (PATCH_OFF + len(patch)) + _STUB_MARGIN < _B_RANGE: return 'lo'
-    if (PATCH_OFF2 + len(patch2)) + _STUB_MARGIN - a < _B_RANGE: return 'hi'
+    if (PATCH_OFF2 + len(patch2)) + _STUB_MARGIN - a < _B_RANGE and len(patch2) + _STUB_MARGIN <= _PLAIN_HI_BUDGET: return 'hi'
     return 'gap'
 def select_area(a):
     """Point here()/emit() at the area serving the site at a; returns that area ('lo'/'hi'). A gap site has no area: the caller uses the far entry."""
@@ -177,9 +182,22 @@ def emit_slot_addr(base, key_reg, kind):
 def dis(w, addr):
     l = list(md.disasm(struct.pack('<I', w), addr)); assert len(l) == 1, hex(w)
     return l[0]
+# Capstone lists a compare/test's first operand as written (cmp x9, x10 reports x9 in the
+# write list, and cmp w9, #4 reports w9 there with nothing in the read list); the instruction
+# only sets the flags, so every register operand is read-only. The same file already knows
+# this in check_before_copy's writes() (cmp/cmn/tst write nothing). pick_dead_scratch took
+# the write at face value and chose x9-x17 a later cmp still reads as dead scratch, so the
+# far stub clobbered the register before the cmp read it (372 such entries in the published
+# main.patched.bin). subs/adds-style flag setters really write their destination and are
+# untouched; ccmp/ccmn and fcmp/fcmpe likewise write no register, only the flags.
+_CMP_ONLY = ('cmp', 'cmn', 'tst', 'teq', 'fcmp', 'fcmpe', 'ccmp', 'ccmn', 'fccmp', 'fccmpe')
 def regset(ins):
     r, w = ins.regs_access()
-    return {ins.reg_name(x) for x in r}, {ins.reg_name(x) for x in w}
+    rd, wr = {ins.reg_name(x) for x in r}, {ins.reg_name(x) for x in w}
+    if ins.mnemonic in _CMP_ONLY:
+        ops = {ins.reg_name(o.reg) for o in ins.operands if o.type == ARM64_OP_REG}
+        rd |= ops; wr -= ops
+    return rd, wr
 def num(name):
     m = re.fullmatch(r'[xw](\d+)', name or ''); return int(m.group(1)) if m else None
 def has18(ins): return re.search(r'\b[xw]18\b', ins.op_str) is not None
@@ -588,6 +606,18 @@ def func_of(a):
     if i >= 0: return (starts[i], starts[i + 1] if i + 1 < len(starts) else TEXT_END)
     return (max((e for s, e in DATA_BLOCKS if e <= a), default=0), starts[0]) if starts else (a, a + 4)
 done = set(); windows = []; jumps = {}; tabjumps = {}; tailcalls = set(); retries = []
+# 1(c): plain HI stubs live under a fixed budget, so far-entry fill can never push them out of B range. The far stubs go in a third area
+# (patch3) at PATCH_FAR_OFF = PATCH_OFF2 + _PLAIN_HI_BUDGET. A plain stub is tens of bytes (a jump-table dispatch at most a few KB), so 1 KB per
+# HI site plus a 1 MB floor covers the windows, spin copies, observation gates and frame-step stubs, which are not in kinds. A single plain
+# emission is at most _STUB_MARGIN, so area_for's budget check keeps len(patch2) <= _PLAIN_HI_BUDGET as an invariant (asserted at write time).
+if TWO_AREA:
+    _N_HI = sum(1 for a in kinds if a >= HI_MIN)
+    _PLAIN_HI_BUDGET = max(0x100000, _N_HI * 1024)
+    _PLAIN_HI_BUDGET = (_PLAIN_HI_BUDGET + 0xFFFF) & ~0xFFFF
+    PATCH_FAR_OFF = PATCH_OFF2 + _PLAIN_HI_BUDGET
+else:
+    _PLAIN_HI_BUDGET = 0
+    PATCH_FAR_OFF = 0
 def check_before_copy(insl, ctx, ld, idx):
     """The index copied from the checked register before the check, far back (DRAGON QUEST XI S main+0x2dd8cd0: mov w0,w18, then 41 instructions with two other jump tables on x0, then
     cmp w18,#4; b.hi; ldrsw x18,[x11,x0,lsl #2]; add x18,x18,x11; br x18). Accepted when the cmp and its b.hi come right before the load and the mov is the last writer of the index and of the
@@ -1080,10 +1110,10 @@ def pick_dead_scratch(off, avoid):
     return None
 
 def try_far_entry(a, k, arg, ins):
-    """A gap site's far entry (TWO_AREA only): replace [a, a+4] with ADRP + BR to a page-aligned stub in the nearer patch area, relocate the
-    instruction at a+4 into the stub (after the substituted site instruction), and return far to a+8. Returns True if installed, False if the
-    site cannot be done safely (the caller leaves it unrewritten and counts it). The entry needs a scratch register: a dead x9-x17, else x18
-    if the site writes it without reading it (its old value is dead)."""
+    """A gap site's far entry (TWO_AREA only): replace [a, a+4] with ADRP + BR to a page-aligned stub in the far patch area (patch3, past the
+    plain HI stubs), relocate the instruction at a+4 into the stub (after the substituted site instruction), and return far to a+8. Returns True
+    if installed, False if the site cannot be done safely (the caller leaves it unrewritten and counts it). The entry needs a scratch register:
+    a dead x9-x17, else x18 if the site writes it without reading it (its old value is dead)."""
     global _far_scratch, _far_target, _far_noret, _cur, _far_fail
     _far_fail = ''
     # Control-flow sites have exits a far stub cannot reach with a single branch (a conditional branch's taken target, a jump table's pads);
@@ -1105,11 +1135,13 @@ def try_far_entry(a, k, arg, ins):
         # Capstone reports a 32-bit write as 'w18', not 'x18' (mov w18, #imm writes w18): accept either name, or the fallback never fires.
         if ('x18' in wr or 'w18' in wr) and 'x18' not in rd and 'w18' not in rd: Rd = 18
         else: _far_fail = 'no_scratch'; return False
-    # Far stubs ALWAYS go in area HI (after the image): the entry (ADRP + BR) and the far return (ADRP + ADD + BR) both reach +/-4 GB, so a
-    # HI stub is reachable from every gap site and can return to every one, and HI has no size limit (it grows after the image in the file).
-    # Putting far stubs in LO overflowed it: each is page-aligned (4 KB, ADRP only lands on a page) and the nearer-area choice fed them to LO
-    # more and more as LO filled and HI drifted away, until LO passed its 32 MB FRONT. LO now holds only regular low-site stubs.
-    _cur = patch2
+    # Far stubs ALWAYS go in patch3, a third area past the plain HI stubs (PATCH_FAR_OFF = PATCH_OFF2 + _PLAIN_HI_BUDGET): the entry (ADRP + BR)
+    # and the far return (ADRP + ADD + BR) both reach +/-4 GB, so a far stub is reachable from every gap site and can return to every one, and
+    # the far area has no size limit (it grows after the image in the file). Keeping far stubs out of patch2 means their fill can never push a
+    # plain HI stub out of B range (the crash at main+0x108c74a0: a plain site 104 MB from PATCH_OFF2, demoted to the gap by 112 MB of far fill).
+    # (Round 3 put far stubs in HI because the nearer-area choice fed them to LO and overflowed its 32 MB FRONT; LO now holds only regular
+    # low-site stubs.)
+    _cur = patch3
     snap = (len(_cur), len(gates), len(fix), len(tpbase))
     while len(_cur) % 0x1000: _cur.extend(struct.pack('<I', NOP))
     stub = here()
@@ -1455,7 +1487,7 @@ def spin_emit(g):
         if t not in tramp: tramp[t] = here(); emit(B(here(), t))
         return tramp[t]
     for idx, x, info in fixes:
-        pc = (PATCH_OFF if _cur is patch else PATCH_OFF2) + idx
+        pc = (PATCH_OFF if _cur is patch else PATCH_OFF2 if _cur is patch2 else PATCH_FAR_OFF) + idx   # spins only use patch/patch2 (select_area); the patch3 arm keeps this right if that ever changes
         if x is None: w = B(pc, cpy.get(info, info))
         elif info is not None: w = spin_rebranch(x, pc, cpy[info])
         else:
@@ -1484,8 +1516,14 @@ if FAR:   # patch area before the base: file = text + ro + data (padded to 16K) 
     if TWO_AREA:
         # Two areas: file = image (FILE_IMAGE_LEN) + area LO + area HI. Each area is checked on its own; the HI area has no size cap (it grows
         # after the image), and the LO area is not grown by the DM_PATCH_FRONT retry (a bigger front would push it further from the low code).
+        # Area HI is plain stubs (patch2, under _PLAIN_HI_BUDGET) + a zero gap + far stubs (patch3 at PATCH_FAR_OFF): the gap is omitted when
+        # there are no far stubs, so modules without any stay byte-identical.
         assert len(patch) <= FRONT - 0x4000, f'patch area LO of {len(patch):#x} bytes does not fit in the {FRONT:#x} before the base'
-        open(P('patched.bin'), 'wb').write(IMG + bytearray(FILE_IMAGE_LEN - len(IMG)) + patch + patch2)
+        assert len(patch2) <= _PLAIN_HI_BUDGET, f'patch area HI of {len(patch2):#x} bytes does not fit in its {_PLAIN_HI_BUDGET:#x} budget (far stubs go in patch3)'
+        if patch3:
+            open(P('patched.bin'), 'wb').write(IMG + bytearray(FILE_IMAGE_LEN - len(IMG)) + patch + patch2 + bytearray(_PLAIN_HI_BUDGET - len(patch2)) + patch3)
+        else:
+            open(P('patched.bin'), 'wb').write(IMG + bytearray(FILE_IMAGE_LEN - len(IMG)) + patch + patch2)
     else:
         if BIG_TEXT and len(patch) > FRONT - 0x4000 and 'DM_PATCH_FRONT' not in os.environ:
             need = (len(patch) + 0x4000 + 0xFFFF) & ~0xFFFF
@@ -1501,7 +1539,7 @@ with open(os.path.join(outdir, 'build_src.sha256'), 'w') as f:   # the same for 
 with open(P('fixups.tsv'), 'w') as f:
     f.write(f'# PATCH_OFF\t{PATCH_OFF:#x}\n# KEY_PAGE_OFF\t{KEY_PAGE_OFF:#x}\n# KEY_PAGE_SIZE\t0x4000\n# TEXT_END\t{TEXT_END:#x}\n# RO_OFF\t{RO_OFF:#x}\n# DATA_OFF\t{DATA_OFF:#x}\n')
     if FAR: f.write(f'# IMAGE_SIZE\t{IMAGE_SIZE:#x}\n# FILE_IMAGE_LEN\t{FILE_IMAGE_LEN:#x}\n')   # patch area before the base (negative PATCH_OFF): whole image size, length of the image part of the file
-    if TWO_AREA: f.write(f'# PATCH_OFF2\t{PATCH_OFF2:#x}\n# PATCH_LO_LEN\t{len(patch):#x}\n')   # second patch area (after the image) and area LO's exact length, so the loader can split the file
+    if TWO_AREA: f.write(f'# PATCH_OFF2\t{PATCH_OFF2:#x}\n# PATCH_LO_LEN\t{len(patch):#x}\n# PATCH_FAR_OFF\t{PATCH_FAR_OFF:#x}\n# PATCH_HI_PLAIN_LEN\t{len(patch2):#x}\n')   # second patch area (after the image) and area LO's exact length, so the loader can split the file; the far area's base and the plain HI length are informational (the loader maps the whole HI remainder as one blob)
     for k in KEY_INDEX: f.write(f'# KEY_{k}_IDX\t{KEY_INDEX[k]}\n')
     if FS_STATE_OFF: f.write(f'# FPS_STATE_OFF\t{FS_STATE_OFF:#x}\n')   # frame step state page (FRAME_STEP): the loader writes the target fps there
     if RENDER_SCALE: f.write('# RENDER_SCALE\t1\n')   # a render-scale stub reads state +0x10 (the loader ignores the key; dm/games/settings.py offers the setting by it)
@@ -1526,5 +1564,5 @@ with open(P('obs.tsv'), 'w') as f:
     f.write(f'# BUILD_ID\t{BUILD_ID}\n')
     for off, oid, ow, why in obs: f.write(f'{off:#x}\t{oid}\t{ow}\t{why}\n')
 print(NAME, stats, 'cuts', len(cuts), 'obs', len(obs), 'patch', len(patch), 'PATCH_OFF', hex(PATCH_OFF), 'slot_refs', len(fix), 'gates', len(gates))
-if TWO_AREA: print(NAME, 'patch2', len(patch2), 'PATCH_OFF2', hex(PATCH_OFF2), 'gap_far', stats.get('gap_far', 0), 'gap_skipped', stats.get('gap_skipped', 0))
+if TWO_AREA: print(NAME, 'patch2', len(patch2), 'PATCH_OFF2', hex(PATCH_OFF2), 'gap_far', stats.get('gap_far', 0), 'gap_skipped', stats.get('gap_skipped', 0), 'patch3', len(patch3), 'PATCH_FAR_OFF', hex(PATCH_FAR_OFF))
 if DATA_BLOCKS: print(NAME, 'data blocks left alone:', ', '.join(f'{s:#x}..{e:#x}' for s, e in DATA_BLOCKS))
