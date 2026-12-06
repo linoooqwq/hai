@@ -24,6 +24,7 @@ class OverlayLayout(unittest.TestCase):
 static int custom_faces, custom_a, custom_x, hidden_ctl = -1, audio_available, ui_zh;
 int dm_ui_zh(void) { return ui_zh; }
 int dm_menu_audio_available(void) { return audio_available; }
+int dm_menu_lossless_import_available(void) { return 0; }   // the Lossless.dll import is not available in the layout check
 float dm_overlay_scale(void) { return 1; }
 int dm_external_active(void) { return 0; }
 int dm_overlay_dpi(void) { return 0; }
@@ -93,12 +94,12 @@ int main(void) {
     assert(ov_drag_pos(1100, 600, 1013, 50) == 506.5f);
     assert(ov_drag_pos(1100, 505, 1013, 50) == 508);
 
-    assert(ov_menu_item(0, OVM_ROWS - 2) == OVM_PAD && ov_menu_item(1, OVM_ROWS - 2) == -1);
+    assert(ov_menu_item(0, 6) == OVM_PAD && ov_menu_item(0, 7) == -1 && ov_menu_item(1, OVM_ROWS - 2) == -1);   // the Gamepad tab's pad row; the audio row hidden while no audio device; the Game tab's last body row empty
     assert(ov_menu_item(1, OVM_ROWS - 1) == OVM_RESUME);
     audio_available = 1;
-    assert(ov_menu_item(1, OVM_ROWS - 2) == OVM_AUDIO);
+    assert(ov_menu_item(0, 7) == OVM_AUDIO);
     ui_zh = 0;
-    assert(!strcmp(OVM_TAB_NAMES[0], "Gamepad") && !strcmp(OVM_TAB_NAMES[1], "Game"));   // the pause menu has two tabs here: the counter's own tabs are upstream's (the app draws the counter)
+    assert(!strcmp(OVM_TAB_NAMES[0], "Gamepad") && !strcmp(OVM_TAB_NAMES[1], "Game"));   // the pause menu's first two tabs (five in all: Gamepad, Game, Picture, Counter, Style)
     assert(!strcmp(TR("Resume", "继续游戏"), "Resume"));
     ui_zh = 1;
     assert(!strcmp(TR("Resume", "继续游戏"), "继续游戏"));
@@ -107,7 +108,7 @@ int main(void) {
     for (unsigned s = 0; s < sizeof screens / sizeof screens[0]; s++) {
         float W = screens[s][0], H = screens[s][1], step = H / OVE_GRID_ROWS, p[4];
         ov_menu_rect(W, H, p);
-        for (int row = 0; row < OVM_ROWS; row++) {
+        for (int row = 0; row < OVM_VIEW_ROWS; row++) {   // only the visible viewport's slots resolve (the rest scroll into view)
             float r[4]; ov_menu_rowrect(p, row, r);
             assert(ov_menu_row_at(r[0] + r[2] / 2, r[1] + r[3] / 2, W, H) == row);
         }
