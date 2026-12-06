@@ -289,7 +289,7 @@
     <string name="drawer_sr">超分</string>
     <string name="drawer_sr_hint">只有画面放大 1/16 以上时才生效。</string>
     <string name="drawer_stretch">铺满屏幕</string>
-    <string name="drawer_stretch_hint">平板是 16:10、游戏是 16:9，铺满后画面会稍宽一点。</string>
+    <string name="drawer_stretch_hint">给手机准备的：16:9 的游戏在长屏上两边有黑边，打开后拉宽铺满。</string>
     <string name="drawer_sharpness">锐度</string>
     <string name="drawer_external_display">外接屏</string>
     <string name="drawer_external_hint">游戏画到接上的显示器上，手机当手柄。</string>

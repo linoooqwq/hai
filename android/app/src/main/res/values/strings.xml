@@ -290,7 +290,7 @@
     <string name="drawer_sr">Super resolution</string>
     <string name="drawer_sr_hint">Only takes effect when the picture is upscaled by at least 1/16.</string>
     <string name="drawer_stretch">Fill screen</string>
-    <string name="drawer_stretch_hint">The tablet is 16:10 and the game is 16:9, so filling the screen makes the picture slightly wider.</string>
+    <string name="drawer_stretch_hint">For phones: 16:9 games show black bars on the sides of a tall screen; turning this on stretches the picture to fill.</string>
     <string name="drawer_sharpness">Sharpness</string>
     <string name="drawer_external_display">External display</string>
     <string name="drawer_external_hint">The game goes to the wired display; this phone becomes the gamepad.</string>
