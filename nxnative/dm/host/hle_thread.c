@@ -529,6 +529,26 @@ static void thr_bt(thr_t *t) {
             fp = fr[0]; lr = fr[1];
         }
         fprintf(stderr, "%s\n", line);
+        // Brotato black-screen diagnosis: when the main thread is running (spinning) it is
+        // inside a canvas-item merge that reads a bucket item count from [x13] and the
+        // high-water version from [x19+0x29b0]; a bucket holds at most 11 items, so log
+        // both values — a huge count proves the merge is running off a garbage count.
+        // The addresses come from this thread's live registers, never hardcoded.
+        if (t->handle == 0x1001) {
+            if (t->wkind == 0) {
+                uint32_t count = 0; uint64_t hw = 0; vm_size_t g = 0;
+                uint64_t ca = st.__x[13], ba = st.__x[19];
+                int ok_c = ca >= 0x100000000ull && vm_read_overwrite(mach_task_self(), ca, 4, (vm_address_t)&count, &g) == KERN_SUCCESS && g == 4;
+                g = 0;
+                int ok_h = ba >= 0x100000000ull && vm_read_overwrite(mach_task_self(), ba + 0x29b0, 8, (vm_address_t)&hw, &g) == KERN_SUCCESS && g == 8;
+                char cs[24], hs[24];
+                if (ok_c) snprintf(cs, sizeof cs, "%u", count); else snprintf(cs, sizeof cs, "unreadable");
+                if (ok_h) snprintf(hs, sizeof hs, "%llu", (unsigned long long)hw); else snprintf(hs, sizeof hs, "unreadable");
+                fprintf(stderr, "[dm]   %#x DM_CTL: bucket check: main x13=%#llx count_u32=%s x19=%#llx highwater=%s\n", t->handle, ca, cs, ba, hs);
+            } else {
+                fprintf(stderr, "[dm]   %#x DM_CTL: bucket check: main thread waiting, not spinning; skipped\n", t->handle);
+            }
+        }
     }
     thread_resume(t->mport);
 }
