@@ -1897,6 +1897,19 @@ static const char *intent_data_root(JNIEnv *env, ANativeActivity *act) {
     return out;
 }
 
+// Diagnostic aid for the standalone black-screen investigation: the game thread stops presenting
+// ~8 s after boot (splash → menu transition) and the ctl.txt file approach proved too
+// timing-sensitive, so dump the guest threads once, 15 s after boot, when the game is sitting on
+// the black screen. Unconditional for now; gate or remove once the stall is understood.
+static void *auto_threads_dump(void *arg) {
+    (void)arg;
+    void svc_thread_dump(void);
+    sleep(15);
+    LOG("DM_CTL: guest threads (auto, 15s after boot)");
+    svc_thread_dump();
+    return NULL;
+}
+
 // ---- 中性引导：壳准备好数据根与环境后调用（NativeActivity 的 onCreate、App 的 JNI 适配层、将来的 Linux 前端）。
 // jvm/env/activity 是宿主的 Java 对象（Java 方法回调与监视线程用）。返回 0 = 游戏开跑；非 0 = 壳应当结束自己
 // （存档管理要求结束、RomFS 不可读——退出标记已置，壳在 resume 时结束自己）。----
@@ -1961,6 +1974,7 @@ int dm_front_boot(const char *root, const char *internal, int32_t dpi, int32_t s
     if (stk != MAP_FAILED) { mprotect(stk, guard, PROT_NONE); pthread_attr_setstack(&at, stk + guard, ssz); } else pthread_attr_setstacksize(&at, ssz);
     pthread_t t; if (pthread_create(&t, &at, host_thread, NULL)) LOG("[RED] cannot start the host thread"); else pthread_detach(t);
     pthread_attr_destroy(&at);
+    { pthread_t d; if (!pthread_create(&d, NULL, auto_threads_dump, NULL)) pthread_detach(d); }   // one guest-thread dump 15 s after boot (black-screen diagnosis)
     return 0;
 }
 // ---- NativeActivity 的壳：回调表、窗口标志与队列线程是它的事；引导交给上面的中性入口 ----
