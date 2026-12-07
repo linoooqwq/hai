@@ -1937,7 +1937,12 @@ int dm_front_boot(const char *root, const char *internal, int32_t dpi, int32_t s
     select_game_language(env);   // the game's language from the device's locale (DM_LANG=system follows it)
     { const char *e = getenv("DM_MENU_BUTTON"); if (e && *e && !atoi(e)) { atomic_store(&g_menu_btn, 0); LOG("[overlay] DM_MENU_BUTTON=0: no menu button (Back opens the menu)"); } }
 #ifdef DM_RELEASE
-    unsetenv("DM_CTL");   // a release build takes no remote key presses (the control file is a development tool)
+    // The control file stays on in a standalone release too, but only as a diagnostic aid: the file lives in
+    // the pack's own folder (g_root, which the user can reach), so writing "threads" into it while a game sits
+    // on a black screen dumps the guest threads' waits and backtraces to log.txt (ctl_main only reads lines
+    // appended after boot, and retries every 100 ms when the file does not exist yet, so it can be created at
+    // any time). Key-press lines are not used here.
+    { char ctl[700]; snprintf(ctl, sizeof ctl, "%s/ctl.txt", g_root); setenv("DM_CTL", ctl, 1); }
 #endif
     // the save manager's requests (saves_android.c), before the host mounts the save: an import chosen in the menu or pushed by porter, an export porter asks for
     if (dm_saves_start(g_root)) { LOG("[saves] the request asked the app to end: the game is not started"); g_quit = 1; return 1; }
