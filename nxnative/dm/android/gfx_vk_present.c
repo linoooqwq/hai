@@ -1156,6 +1156,11 @@ static int sr_ready(uint32_t k, vkimg_t *im, VkImageView midpoint_view) {   // t
 }
 static VkFormat im_meta_srgb;   // the game frame's sRGB pick: a generated frame follows it (present_window sets it)
 static void present_one(vkimg_t *im, VkImage src, int cx, int cy, int cw, int ch, int flip, double period, uint64_t ticket, int with_meta) {
+    // DM_VK_ROTATE_180=1 turns the game's picture half a turn in the present (a picture that arrives upside down from the game, as a standalone
+    // Godot build does on this tablet, while the overlay stays upright). Read once; env.txt is only re-read at launch, so a change needs a relaunch.
+    static int rot180 = -1; if (rot180 < 0) { const char *e = getenv("DM_VK_ROTATE_180"); rot180 = e && atoi(e) != 0; }
+    // A half turn flips both axes: U always, V composed with the bottom-up flip (two V flips cancel, so it is an XOR, not an OR).
+    int flip_u = rot180, flip_v = (flip && vk_window_bottom_up()) ^ rot180;
     // The performance HUD's counters: the game's frame (a redraw presents the last one again — not a frame) and the generation's frames
     hud_count(with_meta, period, mono_ns());
     uint32_t k = g_pi++ % 8;
@@ -1208,8 +1213,8 @@ static void present_one(vkimg_t *im, VkImage src, int cx, int cy, int cw, int ch
         vkCmdSetViewport(cb, 0, 1, &vp); vkCmdSetScissor(cb, 0, 1, &sc);
         sr_push pc = {{1.0f / (float)im->w, 1.0f / (float)im->h, (float)im->w, (float)im->h},
                       {(float)dx * 2 / g_sext.width - 1, (float)dy * 2 / g_sext.height - 1, (float)(dx + dw) * 2 / g_sext.width - 1, (float)(dy + dh) * 2 / g_sext.height - 1},
-                      {(float)cx / im->w, (float)cy / im->h, (float)(cx + cw) / im->w, (float)(cy + ch) / im->h},
-                      flip && vk_window_bottom_up() ? 1.0f : 0.0f, (float)sh / 100.0f};
+                      {flip_u ? (float)(cx + cw) / im->w : (float)cx / im->w, (float)cy / im->h, flip_u ? (float)cx / im->w : (float)(cx + cw) / im->w, (float)(cy + ch) / im->h},
+                      flip_v ? 1.0f : 0.0f, (float)sh / 100.0f};
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_sr.pipe);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_sr.layout, 0, 1, &g_sr.set[k], 0, NULL);
         vkCmdPushConstants(cb, g_sr.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
@@ -1226,7 +1231,8 @@ static void present_one(vkimg_t *im, VkImage src, int cx, int cy, int cw, int ch
         VkClearColorValue black = {{0, 0, 0, 1}}; VkImageSubresourceRange rg = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         vkCmdClearColorImage(cb, tgt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &rg);
         VkImageBlit b = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{cx, cy, 0}, {cx + cw, cy + ch, 1}}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{dx, dy, 0}, {dx + dw, dy + dh, 1}}};
-        if (flip && vk_window_bottom_up()) { b.srcOffsets[0].y = cy + ch; b.srcOffsets[1].y = cy; }   // lower-left origin: the window image is stored bottom-up (gfx_vk_exec.c)
+        if (flip_u) { b.srcOffsets[0].x = cx + cw; b.srcOffsets[1].x = cx; }   // DM_VK_ROTATE_180: half a turn (see present_one)
+        if (flip_v) { b.srcOffsets[0].y = cy + ch; b.srcOffsets[1].y = cy; }   // lower-left origin: the window image is stored bottom-up (gfx_vk_exec.c)
         if (im && im->layout == VK_IMAGE_LAYOUT_UNDEFINED) { barrier(cb, im->img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL); im->layout = VK_IMAGE_LAYOUT_GENERAL; }   // an imported frame buffer, first shown (gl_android.c)
         vkCmdBlitImage(cb, src, VK_IMAGE_LAYOUT_GENERAL, tgt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_LINEAR);
         lay = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
@@ -1258,9 +1264,11 @@ static void present_one(vkimg_t *im, VkImage src, int cx, int cy, int cw, int ch
         VkViewport vp = {0, 0, (float)g_next.width, (float)g_next.height, 0, 1}; VkRect2D sc = {{0, 0}, g_next};
         vkCmdSetViewport(cb, 0, 1, &vp); vkCmdSetScissor(cb, 0, 1, &sc);
         // Where each point (u, v) of the panel's image reads the window's picture: the turn the compositor would have made, a quarter turn clockwise for
-        // ROTATE_90 (u, v) -> (v, 1 - u), anticlockwise for ROTATE_270 (u, v) -> (1 - v, u)
+        // ROTATE_90 (u, v) -> (v, 1 - u), anticlockwise for ROTATE_270 (u, v) -> (1 - v, u). DM_VK_ROTATE_180 already turned the composed picture half a
+        // turn, so the rotation shader takes the opposite quarter turn (target minus half a turn).
         static const float cw[6] = {0, 1, -1, 0, 0, 1}, ccw[6] = {0, -1, 1, 0, 1, 0};
-        vkCmdPushConstants(cb, g_rot.layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof cw, g_pre == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR ? cw : ccw);
+        int rot90 = g_pre == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR;
+        vkCmdPushConstants(cb, g_rot.layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof cw, (rot90 ^ rot180) ? cw : ccw);
         vkCmdDraw(cb, 3, 1, 0, 0);
         vkCmdEndRendering(cb);
         barrier(cb, g_simg[idx], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
