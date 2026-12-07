@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
@@ -38,6 +39,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
@@ -87,6 +89,10 @@ fun AgentModelDialog(
     var modelName by remember { mutableStateOf(existing?.modelName.orEmpty()) }
     var apiKey by remember { mutableStateOf(existing?.apiKey.orEmpty()) }
     var keyVisible by remember { mutableStateOf(false) }
+    // 玩家填的上下文窗口（token）：空 = 跟随引擎目录（不认识的模型在引擎那儿算 128K）
+    var contextWindow by remember {
+        mutableStateOf(existing?.contextWindow?.takeIf { it > 0 }?.toString().orEmpty())
+    }
     // the provider comes first for a new model; an edited one goes straight to its parameters
     var choosingProvider by remember { mutableStateOf(existing == null) }
 
@@ -386,6 +392,21 @@ fun AgentModelDialog(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                    // 引擎不认识的模型在引擎那儿按 128K 计：玩家知道自己的模型多大窗口就填上
+                    // （自定义端点全靠它——不填的话，1M 的模型也只给 128K 用）
+                    if (!engineManaged) {
+                        OutlinedTextField(
+                            contextWindow,
+                            { contextWindow = it.filter(Char::isDigit).take(9) },
+                            Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            label = { Text(stringResource(R.string.agent_model_context_window)) },
+                            supportingText = {
+                                Text(stringResource(R.string.agent_model_context_window_hint))
+                            },
+                        )
+                    }
                     // 端点或密钥改过了：刚才那份清单说的不是现在这个端点
                     if (stale) {
                         Text(
@@ -436,6 +457,8 @@ fun AgentModelDialog(
                                 modelName = modelName.trim(),
                                 apiKey = apiKey.trim(),
                                 modelIds = modelIds,
+                                // 引擎管的供应商窗口归引擎的目录管：填了也不存（存了也不生效）
+                                contextWindow = if (engineManaged) 0 else contextWindow.toLongOrNull() ?: 0,
                             ),
                         )
                     },

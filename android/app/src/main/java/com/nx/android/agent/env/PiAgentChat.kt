@@ -1037,7 +1037,9 @@ internal object PiCatalog {
         if (engineManaged(config.providerId)) return null
         val key = providerKey(config.providerId)
         val (envName, _) = keyEnv(config.providerId, config.apiKey)
-        val window = contextWindowFor("$key/${config.modelName}")
+        // 玩家填的窗口最大：端点上的模型引擎多半不认识，没这个数它就按 128K 算
+        val window = config.contextWindow.takeIf { it > 0 }
+            ?: contextWindowFor("$key/${config.modelName}")
         // Pi treats a hand-typed model as text-only until told otherwise: without
         // `"input": ["text", "image"]` it replaces every attachment with
         // "(image omitted: model does not support images)" — exactly what GLM did on

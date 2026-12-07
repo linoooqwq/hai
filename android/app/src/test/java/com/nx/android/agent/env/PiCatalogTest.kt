@@ -14,11 +14,12 @@ import org.junit.Test
  */
 class PiCatalogTest {
 
-    private fun config(providerId: String, modelName: String) = AgentModelConfig(
+    private fun config(providerId: String, modelName: String, contextWindow: Long = 0) = AgentModelConfig(
         providerId = providerId,
         baseUrl = "https://example.test/v1",
         apiKey = "sk-test",
         modelName = modelName,
+        contextWindow = contextWindow,
     )
 
     @Test
@@ -94,6 +95,37 @@ class PiCatalogTest {
         val json = PiCatalog.modelsJson(config("glm", "glm-4.6"))
 
         assertFalse(json!!.contains("\"input\""))
+    }
+
+    @Test
+    fun aKnownModelCarriesItsWindow() {
+        val json = PiCatalog.modelsJson(config("glm", "glm-4.6"))
+
+        assertTrue(json!!.contains("\"contextWindow\": 204800"))
+    }
+
+    @Test
+    fun anUnknownModelWithoutAnOverrideCarriesNoWindow() {
+        // 引擎对没写窗口的模型按 128K 计——写不出真值时宁可不写，让引擎的目录说话
+        val json = PiCatalog.modelsJson(config("custom", "some-model-nobody-knows"))
+
+        assertFalse(json!!.contains("contextWindow"))
+    }
+
+    @Test
+    fun thePlayersWindowIsWrittenForAModelTheEngineDoesNotKnow() {
+        // 自定义端点上的 1M 模型：玩家填了窗口，models.json 就带它
+        val json = PiCatalog.modelsJson(config("custom", "deepseek-v4.1", contextWindow = 1_000_000))
+
+        assertTrue(json!!.contains("\"id\": \"deepseek-v4.1\", \"contextWindow\": 1000000"))
+    }
+
+    @Test
+    fun thePlayersWindowWinsOverTheKnownOne() {
+        val json = PiCatalog.modelsJson(config("glm", "glm-4.6", contextWindow = 500_000))
+
+        assertTrue(json!!.contains("\"contextWindow\": 500000"))
+        assertFalse(json.contains("204800"))
     }
 
     @Test

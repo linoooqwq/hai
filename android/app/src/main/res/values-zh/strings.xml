@@ -911,6 +911,8 @@
     <string name="agent_model_fetch_needs_key">要先填好密钥</string>
     <string name="agent_model_engine_failed">引擎没给出清单：%1$s</string>
     <string name="agent_model_not_in_engine">引擎的目录里没有这个模型</string>
+    <string name="agent_model_context_window">上下文窗口（tokens，可留空）</string>
+    <string name="agent_model_context_window_hint">引擎不认识的模型按 128K 计；填模型真实的窗口（如 1000000）</string>
     <string name="agent_model_test_ok">通了 · %1$d 毫秒</string>
     <string name="agent_model_test_needs_all">接口地址、密钥与模型名都要先填好</string>
     <string name="agent_model_bad_key">密钥无效</string>

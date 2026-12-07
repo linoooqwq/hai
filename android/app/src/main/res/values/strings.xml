@@ -912,6 +912,8 @@
     <string name="agent_model_fetch_needs_key">The key is needed first</string>
     <string name="agent_model_engine_failed">The engine gave no list: %1$s</string>
     <string name="agent_model_not_in_engine">The engine\'s catalog does not have this model</string>
+    <string name="agent_model_context_window">Context window (tokens, optional)</string>
+    <string name="agent_model_context_window_hint">A model the engine does not know counts as 128K — fill in the model\'s real window (e.g. 1000000)</string>
     <string name="agent_model_test_ok">It works · %1$d ms</string>
     <string name="agent_model_test_needs_all">The endpoint, the key and the model are all needed first</string>
     <string name="agent_model_bad_key">The key is not valid</string>

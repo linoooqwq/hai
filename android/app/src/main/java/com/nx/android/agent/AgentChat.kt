@@ -101,6 +101,15 @@ data class AgentModelConfig(
     val baseUrl: String,
     val apiKey: String,
     val modelName: String,
+    /**
+     * The model's context window in tokens, as the player declared it (0 = not declared: the
+     * engine's own catalog answers, and a model the catalog does not know counts as 128K there).
+     *
+     * An endpoint of the player's own serves models the engine's catalog has never heard of —
+     * without this the window is the engine's 128K default no matter what the model really has.
+     * The player who knows the model fills in the real number.
+     */
+    val contextWindow: Long = 0,
 ) {
     /**
      * Whether this model is ready to run.
