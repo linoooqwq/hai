@@ -101,8 +101,13 @@ def build_host(tid: str, out: Path, jobs: int) -> Path:
     r = subprocess.run(args, capture_output=True, text=True, errors='replace', env=env)
     so = out / 'libdmhost.so'
     if r.returncode or not so.is_file():
-        tail = (r.stderr.strip() or r.stdout.strip()).splitlines()
-        raise BuildError('the host did not build: ' + (tail[-1] if tail else 'no output'))
+        # the dialog shows this message: keep the real error lines, not just the compiler's
+        # summary ("N errors generated"), or the next failure is blind again.
+        lines = (r.stderr.strip() or r.stdout.strip()).splitlines()
+        errs = [l.strip() for l in lines if 'error:' in l][:3]
+        tail = lines[-1] if lines else 'no output'
+        detail = '; '.join(errs) if errs else tail
+        raise BuildError('the host did not build: ' + detail)
     return so
 
 
@@ -169,8 +174,11 @@ def pack_apk(so: Path, out: Path, key: Path, man: dict, data: Path, driver: Path
     if profile_gfx(title_id_of(man)) != 'gl': args += ['--game-mode-performance']   # the NVN pacing policy only
     r = subprocess.run(args, capture_output=True, text=True, errors='replace')
     if r.returncode:
-        tail = (r.stderr.strip() or r.stdout.strip()).splitlines()
-        raise BuildError('the APK did not build: ' + (tail[-1] if tail else 'no output'))
+        lines = (r.stderr.strip() or r.stdout.strip()).splitlines()
+        errs = [l.strip() for l in lines if 'error:' in l][:3]
+        tail = lines[-1] if lines else 'no output'
+        detail = '; '.join(errs) if errs else tail
+        raise BuildError('the APK did not build: ' + detail)
     return out.stat().st_size
 
 
