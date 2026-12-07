@@ -1899,13 +1899,18 @@ static const char *intent_data_root(JNIEnv *env, ANativeActivity *act) {
 
 // Diagnostic aid for the standalone black-screen investigation: the game thread stops presenting
 // ~8 s after boot (splash → menu transition) and the ctl.txt file approach proved too
-// timing-sensitive, so dump the guest threads once, 15 s after boot, when the game is sitting on
-// the black screen. Unconditional for now; gate or remove once the stall is understood.
+// timing-sensitive, so dump the guest threads twice — 15 s after boot and again at 60 s —
+// when the game is sitting on the black screen. Comparing the two dumps shows whether the
+// main thread is stuck at one address (tight spin) or slowly moving on. Unconditional for
+// now; gate or remove once the stall is understood.
 static void *auto_threads_dump(void *arg) {
     (void)arg;
     void svc_thread_dump(void);
     sleep(15);
     LOG("DM_CTL: guest threads (auto, 15s after boot)");
+    svc_thread_dump();
+    sleep(45);
+    LOG("DM_CTL: guest threads (auto, 60s after boot)");
     svc_thread_dump();
     return NULL;
 }
@@ -1974,7 +1979,7 @@ int dm_front_boot(const char *root, const char *internal, int32_t dpi, int32_t s
     if (stk != MAP_FAILED) { mprotect(stk, guard, PROT_NONE); pthread_attr_setstack(&at, stk + guard, ssz); } else pthread_attr_setstacksize(&at, ssz);
     pthread_t t; if (pthread_create(&t, &at, host_thread, NULL)) LOG("[RED] cannot start the host thread"); else pthread_detach(t);
     pthread_attr_destroy(&at);
-    { pthread_t d; if (!pthread_create(&d, NULL, auto_threads_dump, NULL)) pthread_detach(d); }   // one guest-thread dump 15 s after boot (black-screen diagnosis)
+    { pthread_t d; if (!pthread_create(&d, NULL, auto_threads_dump, NULL)) pthread_detach(d); }   // guest-thread dumps 15 s and 60 s after boot (black-screen diagnosis)
     return 0;
 }
 // ---- NativeActivity 的壳：回调表、窗口标志与队列线程是它的事；引导交给上面的中性入口 ----
