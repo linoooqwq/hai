@@ -18,14 +18,18 @@ static p_tf_bind g_tf[4]; static uint64_t g_tf_off[4]; static int g_tf_on, g_tf_
 static int g_depth_zero = 1, g_lower_left;
 void mtl_set_depth_zero(int on) { g_depth_zero = on; }
 void mtl_set_origin_lower_left(int on) { g_lower_left = on; }
+static int g_window_ll = 1;   // the origin the window was initialized under (NVN's default lower-left): the present flips by it, not by the device's current mode (hle_nvn.c nvnWindowInitialize)
+void mtl_set_window_origin_lower_left(int on) { g_window_ll = on; VKLOG("window origin: the window was initialized under the %s origin and presents by it", on ? "lower-left" : "upper-left"); }
 // NVN's upper-left mode has clip space y up (as Metal and D3D): it is drawn with a flipped viewport over the same top-left rectangle, lower-left mode without
 // one; the scissor is then never flipped and the winding follows nvn_mtl.m's. Drawn the other way, every blit flipped the picture (NEO docked: upside down)
 // and the winding had to be inverted. DM_VK_FLIPY=0 brings the old way back
 #include <dlfcn.h>
 static int g_flipy;
 static int g_x_depth_clear_color;
-// Lower-left mode then stores the window image bottom-up (GL's rows), so the present flips it as nvn_mtl.m does (Celeste's MonoGame keeps NVN's default lower-left origin)
-int vk_window_bottom_up(void) { return g_lower_left && g_flipy; }
+// Lower-left mode then stores the window image bottom-up (GL's rows), so the present flips it as nvn_mtl.m does (Celeste's MonoGame keeps NVN's default lower-left origin).
+// The flip follows the window's init origin (g_window_ll): a game that switches the device to upper-left after creating its window still stores its
+// window image bottom-up (Godot/Brotato), so the present must flip it; the device's current mode alone would show it upside down.
+int vk_window_bottom_up(void) { return g_window_ll && g_flipy; }
 static void state_reset(void) {
     memset(&S, 0, sizeof S);
     S.dnear = 0; S.dfar = 1;
