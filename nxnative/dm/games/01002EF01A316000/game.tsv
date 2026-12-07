@@ -1,0 +1,28 @@
+# Brotato: Blobfish / Seaven Studio, Godot 3.6.1 (custom build), SDK 20.5.17, NVN; update 1.1.15 (v851968).
+# The standalone export black-screens at the splash -> menu transition: the Godot canvas-item merge reads a
+# garbage item count (0xFFFFFFFF) from an uninitialized bucket; the guard lives in patches.py (CUTS).
+
+# ---- Identity ----
+title_id	01002EF01A316000
+program_id	01002EF01A316000
+
+# ---- App ----
+name	Brotato
+
+# ---- Versions ----
+build	v851968	1.1.15	main=eec753f1272fcae6d8c18faeb74c3929
+package	v851968
+
+# ---- Files ----
+modules	main sdk
+romfs_marker	zoe/config_godot.xmc
+
+# ---- Memory ----
+# Layout as the working port runs it (standalone log: guest AS +0x100000000, heap 0x72a0000000, alias 0x7280000000,
+# stack 0x7290000000, [mem] heap 3.14 GB in a 3.25 GB heap region): reserve 4 GB, alias 256 MB, stack 256 MB,
+# pool 3285 MB (0xCD500000, the 4 GB Switch standard); no system resource (no virtual address memory).
+mem_reserve	0x100000000
+mem_alias	0x10000000
+mem_stack	0x10000000
+app_pool	0xCD500000
+sys_resource	0x0
