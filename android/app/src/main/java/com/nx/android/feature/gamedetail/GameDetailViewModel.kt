@@ -8,6 +8,9 @@ import com.nx.android.appstate.ExportState
 import com.nx.android.core.storage.AppPaths
 import com.nx.android.data.Configs
 import com.nx.android.data.FpsTargetSettings
+import com.nx.android.data.ModEntry
+import com.nx.android.data.ModImport
+import com.nx.android.data.ModStore
 import com.nx.android.data.saves.SaveIo
 import com.nx.android.domain.ApkMetaStore
 import com.nx.android.domain.GameApkExportService
@@ -18,6 +21,7 @@ import com.nx.android.domain.playback.RunOptionsSnapshot
 import javax.inject.Inject
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -34,6 +38,20 @@ data class GameDetailUiState(
     val fpsTarget: Int = 0,
     /** 这局用的构建包（包记录的 built_from 文件夹名；"" = main 或旧包）：非空时管理下拉给「导出构建包」 */
     val builtCoreFolder: String = "",
+    /** 模组页的状态（titleId 还没有时是 null：模组按 title ID 分目录，没有身份就没有模组） */
+    val mods: ModsState? = null,
+)
+
+/** 模组页的一次快照：列表、选中、包自带 overlay 的冲突、导入的进行与失败 */
+data class ModsState(
+    val mods: List<ModEntry> = emptyList(),
+    /** 玩家选中的模组 id；null = 关 */
+    val selected: String? = null,
+    /** 包的 env.txt 自己写了 DM_ROMFS_OVERLAY：选中的模组明确不套（详情页提示重启也没用） */
+    val conflict: Boolean = false,
+    val importing: Boolean = false,
+    /** 上一次导入失败的话（成功即清） */
+    val failure: String? = null,
 )
 
 @HiltViewModel
@@ -48,6 +66,8 @@ class GameDetailViewModel @Inject constructor(
     val exportState: ExportState,
     /** 导出身份（包名/作者/邮箱/描述）按 titleId 存着，弹框打开自动预填 */
     val apkMetaStore: ApkMetaStore,
+    /** 模组库的工厂（CoreModule 提供：prefs 壳 + mods 目录，按 title ID 分目录） */
+    private val modsOf: (@JvmSuppressWildcards (String) -> ModStore?),
     // Hilt 总会提供真的 AppPaths；可空 + 默认只是为了 JVM 测试能直接构造（它们不碰构建核心）
     private val paths: AppPaths? = null,
 ) : ViewModel() {
@@ -57,12 +77,20 @@ class GameDetailViewModel @Inject constructor(
     val uiState: StateFlow<GameDetailUiState> = mutableUiState
     private var activePack: File? = null
     private var runOptionsJob: Job? = null
+    private var modStore: ModStore? = null
+    private var modJob: Job? = null
 
     fun open(titleId: String, pack: File?) {
         val changed = mutableUiState.value.titleId != titleId
         savedStateHandle[KEY_TITLE_ID] = titleId
         activePack = pack
-        if (changed) mutableUiState.value = GameDetailUiState(titleId)
+        modStore = if (titleId.isBlank()) null else modsOf(titleId)
+        mutableUiState.value = if (changed) {
+            GameDetailUiState(titleId)
+        } else {
+            mutableUiState.value
+        }
+        refreshMods()
         if (pack != null) {
             runOptionsJob?.cancel()
             runOptionsJob = viewModelScope.launch {
@@ -134,6 +162,65 @@ class GameDetailViewModel @Inject constructor(
         }
     }
 
+    // ---- 模组（详情抽屉的「模组」页）：列表与选中读 data/ModStore，导入走 data/ModImport ----
+
+    /** 选中一个模组（null = 关）；改选后重启游戏才生效，界面照实说 */
+    fun selectMod(id: String?) {
+        modStore?.select(id)
+        refreshMods()
+    }
+
+    /** 删一个模组（选中的是它时 store 一并清了选择） */
+    fun deleteMod(id: String) {
+        modStore?.remove(id)
+        refreshMods()
+    }
+
+    /**
+     * 导入一个模组 ZIP：活儿在 IO 线程上（解压可能几百 MB），失败的话原样带回来给界面。
+     * 完成后重读列表；新导入的模组不自动选中——玩家自己挑。
+     */
+    fun importMod(zip: File) {
+        val store = modStore ?: return
+        if (mutableUiState.value.mods?.importing == true) return
+        updateMods { it.copy(importing = true, failure = null) }
+        modJob?.cancel()
+        modJob = viewModelScope.launch {
+            val titleId = mutableUiState.value.titleId
+            val outcome = runCatching { withContext(Dispatchers.IO) { ModImport().import(zip, store.gameDir) } }
+            // 收尾段不可取消：导入可能已经把目录发布出去了，元数据（名字与 romfs 路径）必须跟上，
+            // 不然下次打开就是一个「已缺失」的幽灵条目（outcome 里的取消在 NonCancellable 里照常抛）
+            withContext(NonCancellable) {
+                outcome.fold(
+                    onSuccess = { imported -> store.add(imported.id, zip.name, imported.rel) },
+                    onFailure = { failure ->
+                        if (failure is CancellationException) throw failure
+                    },
+                )
+                if (mutableUiState.value.titleId == titleId) {
+                    updateMods { it.copy(importing = false, failure = outcome.exceptionOrNull()?.message) }
+                    refreshMods()
+                }
+            }
+        }
+    }
+
+    /** 只动 mods 那一块的放法（runOptions 与别的字段不动）；字段要不要清由调用方的 copy 写明 */
+    private fun updateMods(transform: (ModsState) -> ModsState) {
+        mutableUiState.value = mutableUiState.value.copy(mods = transform(mutableUiState.value.mods ?: ModsState()))
+    }
+
+    /** 重读模组列表、选中与包自带 overlay 的冲突（列表是几条目录项，主线程上读不碍事） */
+    private fun refreshMods() {
+        val store = modStore ?: return
+        val env = activePack?.let { File(it, "env.txt") }
+        updateMods { it.copy(
+            mods = store.list(),
+            selected = store.selected(),
+            conflict = store.packOverlayConflict(env),
+        ) }
+    }
+
     /** 「重建运行库」弹窗的数据：main、全局 edge、本游戏的配置三组；包记录的是哪份（被删了要说）、各有没有漂移 */
     data class BuildCoreChoice(
         val configs: List<Configs.Entry>,   // 本游戏自己的配置（别家游戏的不进这个弹窗）
@@ -154,6 +241,9 @@ class GameDetailViewModel @Inject constructor(
         if (mutableUiState.value.titleId != titleId) return
         runOptionsJob?.cancel()
         runOptionsJob = null
+        modJob?.cancel()
+        modJob = null
+        modStore = null
         activePack = null
         savedStateHandle[KEY_TITLE_ID] = null
         mutableUiState.value = GameDetailUiState()

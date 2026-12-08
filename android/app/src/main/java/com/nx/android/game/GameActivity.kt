@@ -77,6 +77,7 @@ import com.nx.android.data.Gamespec
 import com.nx.android.data.LosslessDll
 import com.nx.android.data.MotionKnobs
 import com.nx.android.data.MotionSettings
+import com.nx.android.data.ModStore
 import com.nx.android.data.PadPlayers
 import com.nx.android.data.PrefsStore
 import com.nx.android.data.RatePin
@@ -660,10 +661,23 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         hudFahrenheit = prefs.bool(PrefsStore.HUD_TEMP_F, false)
         // 助手的游戏内入口：默认在画面上，玩家可以在设置里收走
         agentBadge = prefs.bool(PrefsStore.AGENT_BADGE, true)
+        // 模组：玩家在这个游戏上选中的 RomFS 模组，经 DM_ROMFS_OVERLAY 交给宿主（启动 env 行先进、
+        // 包 env.txt 的行后读且赢——jni_android.c 的顺序如此——所以包自带 overlay 的包明确不套）。
+        // 只认 RomFS 文件替换：改选后重启游戏才生效，这些都写进 AppLog 留证据。
+        val overlay = titleId?.takeIf { it.isNotBlank() }?.let { tid ->
+            ModStore(prefs, tid, paths.mods).launchOverlay(File(pack, "env.txt"))
+        }
+        when {
+            overlay == null || overlay.reason == "off" -> {}
+            overlay.ok -> AppLog.line("[mod] overlay ${overlay.romfs?.absolutePath}")
+            overlay.reason == "conflict" -> AppLog.line("[RED] [mod] the pack already sets DM_ROMFS_OVERLAY; the selected mod is not applied")
+            else -> AppLog.line("[RED] [mod] the selected mod is gone; not applied")
+        }
         // 体感的两行也交给宿主：开不开（默认按设备有没有陀螺仪）与保留甩动方向（每个游戏各一份）
         val env = (fgSettings?.load()?.envLines(LosslessDll.ensure(this)?.absolutePath) ?: emptyArray()) +
             (motionSettings?.load(hasGyroscope(this))?.envLines() ?: emptyArray()) +
-            (cheatSettings?.envLine(cheatsDir()) ?: emptyArray())
+            (cheatSettings?.envLine(cheatsDir()) ?: emptyArray()) +
+            (overlay?.romfs?.let { arrayOf("DM_ROMFS_OVERLAY=${it.absolutePath}") } ?: emptyArray())
         if (!Native.start(pack, filesDir.path, titleId, resources.displayMetrics.densityDpi, env, this)) {
             endProcess()   // the save import asked to end: it happens at the next start
             return

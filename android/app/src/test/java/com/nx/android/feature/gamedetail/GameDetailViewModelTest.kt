@@ -37,9 +37,9 @@ class GameDetailViewModelTest {
         val store = ViewModelStore()
         try {
             val first = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(), options,
-                FakeExportService(), ExportState(), FakeApkMetaStore())
+                FakeExportService(), ExportState(), FakeApkMetaStore(), { _ -> null })
             val second = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(), options,
-                FakeExportService(), ExportState(), FakeApkMetaStore())
+                FakeExportService(), ExportState(), FakeApkMetaStore(), { _ -> null })
             store.put("detail-one", first)
             store.put("detail-two", second)
             val firstPack = File("/games/one")
@@ -75,7 +75,7 @@ class GameDetailViewModelTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val options = FakeRunOptionsRepository()
         val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(), options,
-            FakeExportService(), ExportState(), FakeApkMetaStore())
+            FakeExportService(), ExportState(), FakeApkMetaStore(), { _ -> null })
         try {
             vm.open(TITLE_ONE, File("/games/one"))
             advanceUntilIdle()

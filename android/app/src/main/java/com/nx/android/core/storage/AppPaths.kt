@@ -21,6 +21,7 @@ class AppPaths @Inject constructor(
     val ports = File(files, "ports")
     val work = File(files, "work")
     val runtimes = File(files, "runtimes")   // the games' runtimes, one folder per title ID (the launch loads it in place)
+    val mods = File(files, "mods")   // the games' RomFS mods, one folder per title ID (data/Mods.kt), overlaid at the launch
 
     /**
      * The assistant's own folder, inside the player's nx2android folder ([nxHome]): the engine, its own

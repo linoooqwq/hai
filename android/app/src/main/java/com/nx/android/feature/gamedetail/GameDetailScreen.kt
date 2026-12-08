@@ -169,7 +169,7 @@ private fun versionTag(ported: Ported?): String? =
 private enum class Removal { CACHE, DELETE, FORGET }
 
 /** 配置抽屉的分页：概览、运行、存档；管理动作仍在头部的下拉里。 */
-private enum class DetailTab { OVERVIEW, RUN, SAVES }
+private enum class DetailTab { OVERVIEW, RUN, SAVES, MODS }
 
 /** 等宽下划线页签：选中的一页文字亮起并带强调色下划线；没有胶囊、没有分割线。 */
 @Composable
@@ -264,6 +264,7 @@ fun GameDetailRoute(lib: LibraryState, port: PortState,
         uiState, viewModel::selectLanguage, viewModel::selectDriver, viewModel::selectReplay,
         viewModel::selectFpsTarget, viewModel::selectMenuButton, viewModel::selectMovieFast,
         viewModel::selectExternalDisplay,
+        viewModel::selectMod, viewModel::importMod, viewModel::deleteMod,
         actions, onGoBuilds, onRequest, onClose,
         navActive = navActive, onOpenAgent = onOpenAgent, agentVisible = agentVisible,
         onExportBuildCore = onExportBuildCore,
@@ -282,6 +283,8 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                         onSelectMenuButton: (EnvSwitchChoice) -> Unit,
                         onSelectMovieFast: (EnvSwitchChoice) -> Unit,
                         onSelectExternalDisplay: (Boolean) -> Unit,
+                        onSelectMod: (String?) -> Unit, onImportMod: (File) -> Unit,
+                        onDeleteMod: (String) -> Unit,
                         actions: AppActions, onGoBuilds: () -> Unit,
                         onRequest: (PickerRequest) -> Unit, onClose: () -> Unit,
                         navActive: Boolean = false, onOpenAgent: () -> Unit = {},
@@ -325,6 +328,7 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
     val overviewScroll = rememberPageScroll()
     val runScroll = rememberPageScroll()
     val savesScroll = rememberPageScroll()
+    val modsScroll = rememberPageScroll()
     var removal by remember { mutableStateOf<RemovalRequest?>(null) }
     // 删除存档：点菜单里的「删除存档」先弹确认框（不可恢复），确认之后才真的删
     var pendingDelete by remember { mutableStateOf(false) }
@@ -881,6 +885,7 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                         stringResource(R.string.lib_tab_overview),
                         stringResource(R.string.lib_tab_run),
                         stringResource(R.string.lib_tab_saves),
+                        stringResource(R.string.lib_tab_mods),
                     ),
                     shoulderHint = stringResource(R.string.lib_tab_shoulder_hint),
                     onChange = { tab = it.ordinal },
@@ -891,6 +896,7 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                 DetailTab.OVERVIEW -> overviewScroll
                 DetailTab.RUN -> runScroll
                 DetailTab.SAVES -> savesScroll
+                DetailTab.MODS -> modsScroll
             }
             Column(
                 Modifier
@@ -968,6 +974,22 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                                 showHeading = false)
                         } else {
                             Hint(locale.str(R.string.lib_saves_unavailable), size = 11.sp)
+                        }
+                    }
+                    DetailTab.MODS -> {
+                        if (titleId.isBlank()) {
+                            Hint(locale.str(R.string.lib_mods_unavailable), size = 11.sp)
+                        } else {
+                            detailState.mods?.let { mods ->
+                                ModRows(mods,
+                                    onSelect = onSelectMod,
+                                    onImport = {
+                                        onRequest(PickerRequest(PickerMode.FILE, setOf("zip"), File("/storage"),
+                                            locale.str(R.string.lib_mods_import),
+                                            onPicked = { f -> onImportMod(f) }))
+                                    },
+                                    onDelete = onDeleteMod)
+                            }
                         }
                     }
                 }
