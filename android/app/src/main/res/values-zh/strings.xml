@@ -671,6 +671,11 @@
     <string name="lib_forget_confirm_action">移出</string>
     <string name="lib_forget_done">已移出游戏库（文件还在原地）</string>
     <string name="lib_section_language">语言</string>
+    <string name="lib_delete_saves">删除存档</string>
+    <string name="lib_delete_confirm">删除存档？</string>
+    <string name="lib_delete_confirm_body">将删除该游戏的全部存档数据，此操作不可恢复。如需保留当前进度，请先执行「导出存档」。</string>
+    <string name="lib_deleted">已删除</string>
+    <string name="lib_delete_failed">存档没有删除成功：%1$s</string>
     <string name="lib_no_saves">这个游戏还没有存档</string>
     <string name="lib_exported">已导出</string>
     <string name="lib_export_failed">导出失败：%1$s</string>

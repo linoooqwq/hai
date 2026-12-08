@@ -672,6 +672,11 @@
     <string name="lib_forget_confirm_action">Take it out</string>
     <string name="lib_forget_done">Taken out of the library (the files are still there)</string>
     <string name="lib_section_language">Language</string>
+    <string name="lib_delete_saves">Delete the saves</string>
+    <string name="lib_delete_confirm">Delete the save data?</string>
+    <string name="lib_delete_confirm_body">All save data for this game will be deleted, and it cannot be brought back. To keep the current progress, export the save data first.</string>
+    <string name="lib_deleted">Deleted</string>
+    <string name="lib_delete_failed">The save data could not be deleted: %1$s</string>
     <string name="lib_no_saves">This game has no saves yet</string>
     <string name="lib_exported">Exported</string>
     <string name="lib_export_failed">The export failed: %1$s</string>
