@@ -155,7 +155,20 @@ class GameApkExportServiceImpl @Inject constructor(
             if (m.description.isNotBlank()) manifestJson.put("description", m.description)
         }
         val manifestText = manifestJson.toString(2)
-        val envText = GameApkExport.envForGameDir(env, gameDir)
+        val newEnvText = GameApkExport.envForGameDir(env, gameDir)
+
+        // Read the device's env.txt once, before the tar touches it: the player's own rows (debug
+        // switches like DM_VK_ROTATE_180) survive the export. A first-time export (the game's directory
+        // is empty or the game is not installed yet) gets the pack's env with no merge — oldEnv stays
+        // empty. Read once, before the retry loop below: a failed attempt may have partly overwritten
+        // the device file, so re-reading inside the loop could lose the player's rows.
+        val oldEnv = runCatching {
+            AdbChannels.exec(context, "cat '$gameDir/${PortablePack.ENV}' 2>/dev/null", timeoutMs = 10_000)
+        }.getOrNull().orEmpty()
+        val envText = if (oldEnv.isNotBlank())
+            GameApkExport.mergeEnv(newEnvText, oldEnv)
+        else
+            newEnvText
 
         // the tar as it is read: the data crosses without a copy of its own on the way
         val total = dataBytes(game, romfs) + (font?.length() ?: 0L)

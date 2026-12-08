@@ -93,6 +93,49 @@ object GameApkExport {
         ?.trim()
         ?.takeIf { it.isNotEmpty() }
 
+    /**
+     * The env keys the exporter itself owns: the porter writes them into the pack's env, so when a new
+     * export's env has no row for one of them, the old row is stale (a driver the player switched away
+     * from) and must not survive the merge. The player's own rows (debug switches) are never in this set.
+     */
+    private val EXPORTER_OWNED_KEYS = setOf(
+        "DM_VK_DRIVER",
+        "DM_LANG",
+        "DM_FPS_LOCKS",
+        "DM_PRESENT_INTERVAL",
+    )
+
+    /**
+     * The env.txt that lands in the exported game's own directory: the new env (from the pack,
+     * transformed by [envForGameDir]) with the player's own rows from the device's existing env
+     * kept — the tar overwrites the file in place, so without a merge a re-export drops every row
+     * the player added by hand (debug switches like DM_VK_ROTATE_180 or DM_NVN_FRAMES).
+     *
+     * New env rows take precedence for matching keys: the host's env_file calls setenv with
+     * overwrite=1 in file order, so the rows that come last win. Rows the exporter owns but the new
+     * env dropped are stale and go too; everything else from the old env (the player's own rows,
+     * comments, blank lines) is kept, old rows first.
+     */
+    fun mergeEnv(newEnv: String, oldEnv: String): String {
+        val newKeys = newEnv.lineSequence()
+            .filter { it.contains('=') && !it.trimStart().startsWith("#") }
+            .map { it.substringBefore('=').trim() }
+            .filter { it.isNotEmpty() }
+            .toSet()
+        val kept = oldEnv.lineSequence().filter { line ->
+            val trimmed = line.trimStart()
+            if (trimmed.startsWith("#") || !line.contains('=')) true
+            else {
+                val key = line.substringBefore('=').trim()
+                // a row the new env covers is replaced by it; a row the exporter owns but the new env
+                // dropped is stale (a driver switched away from) — both go
+                key.isEmpty() || (key !in newKeys && key !in EXPORTER_OWNED_KEYS)
+            }
+        }
+        // new env last: its rows override any old rows that share a key (setenv overwrite=1)
+        return (kept + newEnv.lineSequence()).joinToString("\n").trim('\n') + "\n"
+    }
+
     /** How big a tree is (only stat: files and bytes, no content read). */
     fun treeBytes(dir: File): Long {
         var bytes = 0L
