@@ -498,6 +498,14 @@
     <string name="lib_empty_title">游戏库是空的</string>
     <string name="lib_empty_hint">去构建页选一个游戏文件，它会立刻出现在这里。</string>
     <string name="lib_view_builds">查看构建</string>
+    <string name="lib_tab_overview">概览</string>
+    <string name="lib_tab_run">运行</string>
+    <string name="lib_tab_saves">存档</string>
+    <string name="lib_tab_shoulder_hint">L/R</string>
+    <string name="lib_rebuild_port_action">重新移植</string>
+    <string name="lib_work_dir">工作目录：%1$s</string>
+    <string name="lib_run_options_unavailable">移植后就能设置运行选项。</string>
+    <string name="lib_saves_unavailable">移植后就能管理存档。</string>
     <string name="lib_log_needs_storage">需要存储权限：日志要写进下载目录</string>
     <string name="lib_no_runtime_log">这个游戏还没有运行日志</string>
     <string name="lib_no_receiver">没有可以接收的应用</string>

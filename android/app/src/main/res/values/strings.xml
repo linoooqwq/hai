@@ -499,6 +499,14 @@
     <string name="lib_empty_title">The library is empty</string>
     <string name="lib_empty_hint">Pick a game file on the build page; it shows up here right away.</string>
     <string name="lib_view_builds">See the build</string>
+    <string name="lib_tab_overview">Overview</string>
+    <string name="lib_tab_run">Run</string>
+    <string name="lib_tab_saves">Saves</string>
+    <string name="lib_tab_shoulder_hint">L/R</string>
+    <string name="lib_rebuild_port_action">Port again</string>
+    <string name="lib_work_dir">Work folder: %1$s</string>
+    <string name="lib_run_options_unavailable">Build the game to set its run options.</string>
+    <string name="lib_saves_unavailable">Build the game to manage its saves.</string>
     <string name="lib_log_needs_storage">Storage permission needed: the log is written to the download folder</string>
     <string name="lib_no_runtime_log">This game has no runtime log yet</string>
     <string name="lib_no_receiver">No app to receive it</string>

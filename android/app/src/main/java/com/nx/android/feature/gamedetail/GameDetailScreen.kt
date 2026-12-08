@@ -64,6 +64,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -134,6 +135,7 @@ import com.nx.android.feature.filepicker.PickerRequest
 import com.nx.android.core.ui.components.PickRow
 import com.nx.android.core.ui.components.QuietButton
 import com.nx.android.core.ui.components.StatusDot
+import com.nx.android.core.ui.components.rememberPageScroll
 import com.nx.android.core.ui.components.rememberGameIcon
 import com.nx.android.core.ui.components.sizeText
 import com.nx.android.core.ui.nav.NavKey
@@ -162,6 +164,41 @@ private fun versionTag(ported: Ported?): String? =
     ported?.display?.trim()?.takeIf { it.isNotEmpty() }
 
 private enum class Removal { CACHE, DELETE, FORGET }
+
+/** 配置抽屉的分页：概览、运行、存档；管理动作仍在头部的下拉里。 */
+private enum class DetailTab { OVERVIEW, RUN, SAVES }
+
+/** 等宽下划线页签：选中的一页文字亮起并带强调色下划线；没有胶囊、没有分割线。 */
+@Composable
+private fun DetailTabStrip(current: DetailTab, labels: List<String>, shoulderHint: String,
+                           onChange: (DetailTab) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        for (tab in DetailTab.values()) {
+            val selected = tab == current
+            Column(
+                Modifier.weight(1f).clickable { onChange(tab) },
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    labels[tab.ordinal],
+                    fontSize = 13.sp,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                    color = if (selected) NxPalette.Cream else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(8.dp))
+                Box(
+                    Modifier.fillMaxWidth().height(2.dp)
+                        .background(if (selected) NxPalette.Brand else Color.Transparent),
+                )
+            }
+        }
+        Text(shoulderHint, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
 
 /** 一次破坏性动作的请求：做什么、要删哪些东西、哪些够不着（卡不在时） */
 private data class RemovalRequest(val kind: Removal, val plan: GameCleanup.Plan,
@@ -246,6 +283,7 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
     val titleId = detailState.titleId ?: e.titleId
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var tab by rememberSaveable { mutableIntStateOf(DetailTab.OVERVIEW.ordinal) }
     var menuOpen by remember { mutableStateOf(false) }
     // 导出构建包：这局不是 main 构建的才给这个条目，二次确认后导出配置档案包
     var exportCoreConfirm by remember { mutableStateOf(false) }
@@ -272,6 +310,10 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
             },
         )
     }
+    // 分页各自保留滚动位置：切回去时不从头开始
+    val overviewScroll = rememberPageScroll()
+    val runScroll = rememberPageScroll()
+    val savesScroll = rememberPageScroll()
     var removal by remember { mutableStateOf<RemovalRequest?>(null) }
     // 可移动卡（SD 卡）上 App 自己的端口目录：插着才有
     val cardDirs = remember { StorageVolumes.removablePortsDirs(context) }
@@ -303,7 +345,12 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
     BackHandler(enabled = !(moving || removing || exporting || exportState.running || apkPlan != null)) { onClose() }
     // 手柄的返回键：跟系统的返回键一条路（正在搬移/删除时同样不做事）
     OnNavKey(enabled = navActive && !moving && !removing && !exporting && !exportState.running && apkPlan == null) { key ->
-        if (key == NavKey.Back) onClose()
+        when (key) {
+            NavKey.Back -> onClose()
+            NavKey.TabLeft -> tab = (tab + DetailTab.values().size - 1) % DetailTab.values().size
+            NavKey.TabRight -> tab = (tab + 1) % DetailTab.values().size
+            else -> {}
+        }
     }
     // 弹框开着：从设置回来（拿到码输完、开了无线调试）自动重查通道，不用手动刷新
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -656,30 +703,23 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                 .fillMaxHeight()
                 .background(NxPalette.Surface),
         ) {
-        Column(
-            Modifier
-                .fillMaxSize()
-                .clickable(enabled = false) {}
-                .verticalScroll(rememberScrollState())
-                // 底部多留一截：右下角那个入口占着的地方，滚到最后一项时不被它压住
-                .padding(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 76.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        e.label,
-                        style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        (listOfNotNull(titleId, versionTag(ported), statusLabel(status), experimentalTag(ported)) +
-                            com.nx.android.feature.library.needsTags(lib.profileOf(titleId), ported)).joinToString("  ·  "),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                // 已完成的游戏才有可管理的产物
-                if (status == GameStatus.DONE) {
+        Column(Modifier.fillMaxSize().clickable(enabled = false) {}) {
+            Column(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 24.dp)) {
+                // 头部固定：标题与元信息；管理动作留在原来的下拉里
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            e.label,
+                            style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            (listOfNotNull(titleId, versionTag(ported), statusLabel(status), experimentalTag(ported)) +
+                                com.nx.android.feature.library.needsTags(lib.profileOf(titleId), ported)).joinToString("  ·  "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    // 管理动作仍走原来的下拉：不占一整页，页面也就不挤
                     Box {
                         QuietButton(locale.str(R.string.lib_manage), onClick = { menuOpen = !menuOpen },
                             modifier = Modifier.width(112.dp),
@@ -688,74 +728,95 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                             expanded = menuOpen,
                             onDismissRequest = { menuOpen = false },
                         ) {
+                            // 构建入口搬到这里，抽屉里不再摆运行/构建按钮
                             DropdownMenuItem(
-                                text = { Text(locale.str(R.string.main_share_log)) },
-                                leadingIcon = { Icon(Icons.Filled.Description, null, Modifier.size(18.dp)) },
-                                onClick = {
-                                    menuOpen = false
-                                    val p = ported
-                                    if (p == null) actions.onToast(locale.str(R.string.lib_artifact_missing))
-                                    else shareGameLog(p)
-                                },
-                            )
-                            // 发送到桌面：桌面快捷方式（pin shortcut），点击与库页卡片走同一扇门（已完成的游戏才有）
-                            DropdownMenuItem(
-                                text = { Text(locale.str(R.string.lib_pin_shortcut)) },
-                                leadingIcon = { Icon(Icons.Filled.Home, null, Modifier.size(18.dp)) },
-                                onClick = {
-                                    menuOpen = false
-                                    actions.onSendToDesktop(e)
-                                },
-                            )
-                            // 导入的包已经在玩家自己挑的目录里了：搬它没有意义。
-                            // 搬移要有落点：包在卡上（搬回手机），或者有一张插着的卡（搬过去）。
-                            if (!e.isImported && (packOnCard != null || cardDirs.isNotEmpty())) {
-                                DropdownMenuItem(
-                                    text = { Text(locale.str(if (packOnCard != null) R.string.lib_pack_move_back else R.string.lib_pack_move_to_card)) },
-                                    leadingIcon = { Icon(Icons.Filled.SdCard, null, Modifier.size(18.dp)) },
-                                    onClick = { menuOpen = false; askMove() },
-                                )
-                            }
-                            // 导出：把这个移植变成一个文件夹（数据包 + 散装的游戏文件）
-                            // 导入的包本身就是那个文件夹了（还是玩家自己的文件）：再导出只是原样拷一遍
-                            if (e.exportable) {
-                                DropdownMenuItem(
-                                    text = { Text(locale.str(R.string.lib_pack_export_action)) },
-                                    leadingIcon = { Icon(Icons.Filled.FolderOpen, null, Modifier.size(18.dp)) },
-                                    onClick = { menuOpen = false; askExport() },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(locale.str(R.string.lib_apk_export_action)) },
-                                    leadingIcon = { Icon(Icons.Filled.Android, null, Modifier.size(18.dp)) },
-                                    onClick = { menuOpen = false; askExportApk() },
-                                )
-                            }
-                            // 这局不是 main 构建的：把它用的构建包导成配置档案包
-                            if (detailState.builtCoreFolder.isNotEmpty() && onExportBuildCore != null) {
-                                DropdownMenuItem(
-                                    text = { Text(locale.str(R.string.lib_export_build_core)) },
-                                    leadingIcon = { Icon(Icons.Filled.IosShare, null, Modifier.size(18.dp)) },
-                                    onClick = { menuOpen = false; exportCoreConfirm = true },
-                                )
-                            }
-                            DropdownMenuItem(
-                                text = { Text(locale.str(R.string.lib_rebuild_runtime_action)) },
+                                text = { Text(locale.str(R.string.lib_rebuild_port_action)) },
                                 leadingIcon = { Icon(Icons.Filled.Build, null, Modifier.size(18.dp)) },
-                                onClick = {
-                                    menuOpen = false
-                                    val p = ported
-                                    if (p == null) actions.onToast(locale.str(R.string.lib_artifact_missing))
-                                    else onRebuildRequest(p.pack, e.label)
-                                },
+                                onClick = { menuOpen = false; build() },
                             )
-                            if (!cacheLocked && !e.isImported) {
+                            if (status == GameStatus.DONE) {
                                 DropdownMenuItem(
-                                    text = { Text(locale.str(R.string.lib_remove_cache_action)) },
-                                    leadingIcon = { Icon(Icons.Filled.CleaningServices, null, Modifier.size(18.dp)) },
-                                    onClick = { menuOpen = false; askRemoval(Removal.CACHE) },
+                                    text = { Text(locale.str(R.string.main_share_log)) },
+                                    leadingIcon = { Icon(Icons.Filled.Description, null, Modifier.size(18.dp)) },
+                                    onClick = {
+                                        menuOpen = false
+                                        val p = ported
+                                        if (p == null) actions.onToast(locale.str(R.string.lib_artifact_missing))
+                                        else shareGameLog(p)
+                                    },
                                 )
-                            }
-                            if (e.isImported) {
+                                // 发送到桌面：桌面快捷方式（pin shortcut），点击与库页卡片走同一扇门（已完成的游戏才有）
+                                DropdownMenuItem(
+                                    text = { Text(locale.str(R.string.lib_pin_shortcut)) },
+                                    leadingIcon = { Icon(Icons.Filled.Home, null, Modifier.size(18.dp)) },
+                                    onClick = {
+                                        menuOpen = false
+                                        actions.onSendToDesktop(e)
+                                    },
+                                )
+                                // 导入的包已经在玩家自己挑的目录里了：搬它没有意义。
+                                // 搬移要有落点：包在卡上（搬回手机），或者有一张插着的卡（搬过去）。
+                                if (!e.isImported && (packOnCard != null || cardDirs.isNotEmpty())) {
+                                    DropdownMenuItem(
+                                        text = { Text(locale.str(if (packOnCard != null) R.string.lib_pack_move_back else R.string.lib_pack_move_to_card)) },
+                                        leadingIcon = { Icon(Icons.Filled.SdCard, null, Modifier.size(18.dp)) },
+                                        onClick = { menuOpen = false; askMove() },
+                                    )
+                                }
+                                // 导出：把这个移植变成一个文件夹（数据包 + 散装的游戏文件）
+                                // 导入的包本身就是那个文件夹了（还是玩家自己的文件）：再导出只是原样拷一遍
+                                if (e.exportable) {
+                                    DropdownMenuItem(
+                                        text = { Text(locale.str(R.string.lib_pack_export_action)) },
+                                        leadingIcon = { Icon(Icons.Filled.FolderOpen, null, Modifier.size(18.dp)) },
+                                        onClick = { menuOpen = false; askExport() },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(locale.str(R.string.lib_apk_export_action)) },
+                                        leadingIcon = { Icon(Icons.Filled.Android, null, Modifier.size(18.dp)) },
+                                        onClick = { menuOpen = false; askExportApk() },
+                                    )
+                                }
+                                // 这局不是 main 构建的：把它用的构建包导成配置档案包
+                                if (detailState.builtCoreFolder.isNotEmpty() && onExportBuildCore != null) {
+                                    DropdownMenuItem(
+                                        text = { Text(locale.str(R.string.lib_export_build_core)) },
+                                        leadingIcon = { Icon(Icons.Filled.IosShare, null, Modifier.size(18.dp)) },
+                                        onClick = { menuOpen = false; exportCoreConfirm = true },
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text(locale.str(R.string.lib_rebuild_runtime_action)) },
+                                    leadingIcon = { Icon(Icons.Filled.Build, null, Modifier.size(18.dp)) },
+                                    onClick = {
+                                        menuOpen = false
+                                        val p = ported
+                                        if (p == null) actions.onToast(locale.str(R.string.lib_artifact_missing))
+                                        else onRebuildRequest(p.pack, e.label)
+                                    },
+                                )
+                                if (!cacheLocked && !e.isImported) {
+                                    DropdownMenuItem(
+                                        text = { Text(locale.str(R.string.lib_remove_cache_action)) },
+                                        leadingIcon = { Icon(Icons.Filled.CleaningServices, null, Modifier.size(18.dp)) },
+                                        onClick = { menuOpen = false; askRemoval(Removal.CACHE) },
+                                    )
+                                }
+                                if (e.isImported) {
+                                    // 移出：只忘路径，那个文件夹里的文件原地不动（那是玩家的文件）
+                                    DropdownMenuItem(
+                                        text = { Text(locale.str(R.string.lib_forget_action), color = NxPalette.Danger) },
+                                        leadingIcon = { Icon(Icons.Filled.Delete, null, Modifier.size(18.dp), tint = NxPalette.Danger) },
+                                        onClick = { menuOpen = false; askRemoval(Removal.FORGET) },
+                                    )
+                                } else {
+                                    DropdownMenuItem(
+                                        text = { Text(locale.str(R.string.lib_remove_action), color = NxPalette.Danger) },
+                                        leadingIcon = { Icon(Icons.Filled.Delete, null, Modifier.size(18.dp), tint = NxPalette.Danger) },
+                                        onClick = { menuOpen = false; askRemoval(Removal.DELETE) },
+                                    )
+                                }
+                            } else if (e.isImported) {
                                 // 移出：只忘路径，那个文件夹里的文件原地不动（那是玩家的文件）
                                 DropdownMenuItem(
                                     text = { Text(locale.str(R.string.lib_forget_action), color = NxPalette.Danger) },
@@ -763,6 +824,13 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                                     onClick = { menuOpen = false; askRemoval(Removal.FORGET) },
                                 )
                             } else {
+                                if (!cacheLocked) {
+                                    DropdownMenuItem(
+                                        text = { Text(locale.str(R.string.lib_remove_cache_action)) },
+                                        leadingIcon = { Icon(Icons.Filled.CleaningServices, null, Modifier.size(18.dp)) },
+                                        onClick = { menuOpen = false; askRemoval(Removal.CACHE) },
+                                    )
+                                }
                                 DropdownMenuItem(
                                     text = { Text(locale.str(R.string.lib_remove_action), color = NxPalette.Danger) },
                                     leadingIcon = { Icon(Icons.Filled.Delete, null, Modifier.size(18.dp), tint = NxPalette.Danger) },
@@ -773,91 +841,97 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                     }
                 }
             }
-            // 源文件在的时候告诉玩家它在哪；不在了（挪走腾空间去了）就说明它不在了
-            e.sourcePath?.let {
-                Hint(it, size = 11.sp)
-                if (e.source == null) Hint(locale.str(R.string.lib_source_missing), size = 11.sp)
+            Column(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 18.dp)) {
+                DetailTabStrip(
+                    current = DetailTab.values()[tab],
+                    labels = listOf(
+                        stringResource(R.string.lib_tab_overview),
+                        stringResource(R.string.lib_tab_run),
+                        stringResource(R.string.lib_tab_saves),
+                    ),
+                    shoulderHint = stringResource(R.string.lib_tab_shoulder_hint),
+                    onChange = { tab = it.ordinal },
+                )
             }
-
-            // 内容自上而下顺排：不用弹性 spacer 把它压到底（那会在路径与「产物：」之间开一大片空白）；
-            // 列本身可滚，存档多时也够得着。
-
-            when {
-                status == GameStatus.PORTING -> {
-                    Hint(locale.str(R.string.lib_porting_see_builds))
-                    Spacer(Modifier.height(6.dp))
-                    CapsuleButton(locale.str(R.string.lib_view_builds), {
-                        // 第一次构建还没有源文件的记忆：那就带着正在跑的那个构建的源文件去
-                        lib.buildsTarget = e.source ?: port.gameFile.takeIf { port.running }?.let { File(it) }
-                        onClose()
-                        onGoBuilds()
-                    }, modifier = Modifier.fillMaxWidth())
-                }
-                status == GameStatus.DONE -> {
-                    // 导入的包：文件在玩家自己挑的目录里，App 不拥有它
-                    if (e.isImported) {
-                        Hint(locale.str(R.string.lib_pack_imported_hint), size = 11.sp)
-                    }
-                    if (ported == null) {
-                        Hint(locale.str(R.string.lib_artifact_missing_state))
-                    } else {
-                        Hint(locale.str(R.string.builds_artifact_path, ported.pack.absolutePath), size = 11.sp)
-                        Spacer(Modifier.height(8.dp))
-                        RunOptions(installedDrivers, detailState.runOptions,
-                            detailState.runOptionsFailure, onSelectLanguage, onSelectDriver)
-                        Spacer(Modifier.height(10.dp))
-                        SaveRows(ported, e.label, saveRepository, saveIo, actions.onToast)
-                        Spacer(Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            // 一个「运行」：运行库过期/缺失也点它——门放行后游戏页的 Loading 自己重建。
-                            // 占用不在这里拦：点「运行」由门统一裁决（在跑的带回、别的拒绝并说明）。
-                            CapsuleButton(locale.str(R.string.builds_run_action), {
-                                actions.onRun(ported.pack, e.label)
-                            }, modifier = Modifier.weight(1f))
-                            CapsuleButton(locale.str(R.string.lib_build_action), {
-                                build()
-                            }, modifier = Modifier.weight(1f))
+            // 每个分页有自己的滚动位置，切回来时还在原处
+            val contentScroll = when (DetailTab.values()[tab]) {
+                DetailTab.OVERVIEW -> overviewScroll
+                DetailTab.RUN -> runScroll
+                DetailTab.SAVES -> savesScroll
+            }
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .verticalScroll(contentScroll)
+                    // 底部多留一截：右下角那个入口占着的地方，滚到最后一项时不被它压住
+                    .padding(start = 24.dp, end = 24.dp, top = 18.dp, bottom = 90.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                when (DetailTab.values()[tab]) {
+                    DetailTab.OVERVIEW -> {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            // 源文件在的时候告诉玩家它在哪；不在了（挪走腾空间去了）就说明它不在了
+                            e.sourcePath?.let {
+                                Hint(it, size = 11.sp)
+                                if (e.source == null) Hint(locale.str(R.string.lib_source_missing), size = 11.sp)
+                            }
+                            e.work?.let { Hint(locale.str(R.string.lib_work_dir, it.absolutePath), size = 11.sp) }
+                            when {
+                                status == GameStatus.PORTING -> {
+                                    Hint(locale.str(R.string.lib_porting_see_builds))
+                                    Spacer(Modifier.height(6.dp))
+                                    CapsuleButton(locale.str(R.string.lib_view_builds), {
+                                        // 第一次构建还没有源文件的记忆：那就带着正在跑的那个构建的源文件去
+                                        lib.buildsTarget = e.source ?: port.gameFile.takeIf { port.running }?.let { File(it) }
+                                        onClose()
+                                        onGoBuilds()
+                                    }, modifier = Modifier.fillMaxWidth())
+                                }
+                                status == GameStatus.DONE -> {
+                                    // 导入的包：文件在玩家自己挑的目录里，App 不拥有它
+                                    if (e.isImported) {
+                                        Hint(locale.str(R.string.lib_pack_imported_hint), size = 11.sp)
+                                    }
+                                    if (ported == null) {
+                                        Hint(locale.str(R.string.lib_artifact_missing_state))
+                                    } else {
+                                        Hint(locale.str(R.string.builds_artifact_path, ported.pack.absolutePath), size = 11.sp)
+                                    }
+                                }
+                                else -> {
+                                    // 导入的包够不着了（卡不在？）：说清楚，别让它看着像一个没移植的游戏
+                                    if (e.isImported && ported == null) {
+                                        Hint(locale.str(R.string.lib_pack_imported_unreachable), size = 11.sp)
+                                    } else {
+                                        Hint(if (e.work != null && e.pack == null) locale.str(R.string.lib_residual_hint)
+                                             else locale.str(R.string.lib_needs_build_hint))
+                                    }
+                                }
+                            }
                         }
                     }
-                }
-                else -> {
-                    if (ported != null) {
-                        // 包在而运行库不齐（过期/缺失）：一样的「运行」，游戏页的 Loading 自己补齐
-                        CapsuleButton(locale.str(R.string.builds_run_action), {
-                            actions.onRun(ported.pack, e.label)
-                        }, modifier = Modifier.fillMaxWidth())
-                        Spacer(Modifier.height(8.dp))
+                    DetailTab.RUN -> {
+                        if (status == GameStatus.DONE && ported != null) {
+                            RunOptions(installedDrivers, detailState.runOptions,
+                                detailState.runOptionsFailure, onSelectLanguage, onSelectDriver)
+                        } else {
+                            Hint(locale.str(R.string.lib_run_options_unavailable), size = 11.sp)
+                        }
                     }
-                    // 导入的包够不着了（卡不在？）：说清楚，别让它看着像一个没移植的游戏
-                    if (e.isImported && ported == null) {
-                        Hint(locale.str(R.string.lib_pack_imported_unreachable), size = 11.sp)
-                    } else {
-                        Hint(if (e.work != null && e.pack == null) locale.str(R.string.lib_residual_hint)
-                             else locale.str(R.string.lib_needs_build_hint))
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    CapsuleButton(locale.str(R.string.lib_build_action), {
-                        build()
-                    }, modifier = Modifier.fillMaxWidth())
-                    // 导入的游戏够不着了：它没法玩，但玩家得能把它从库里拿掉
-                    if (e.isImported) {
-                        Spacer(Modifier.height(8.dp))
-                        QuietButton(locale.str(R.string.lib_forget_action),
-                            onClick = { askRemoval(Removal.FORGET) },
-                            modifier = Modifier.fillMaxWidth())
-                    }
-                    // 导入的游戏：它没有构建缓存可清，也没有数据包可删 —— 只有「移出」
-                    if (!e.isImported) {
-                        Spacer(Modifier.height(8.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            // 清构建缓存：游戏照常能玩，只把能再生的东西清掉
-                            // （数据包读的是工作区里的 RomFS 时不行：那种卡只留删除游戏）
-                            if (!cacheLocked) {
-                                QuietButton(locale.str(R.string.lib_remove_cache_action),
-                                    { askRemoval(Removal.CACHE) }, modifier = Modifier.weight(1f))
-                            }
-                            QuietButton(locale.str(R.string.lib_remove_action),
-                                { askRemoval(Removal.DELETE) }, modifier = Modifier.weight(1f))
+                    DetailTab.SAVES -> {
+                        if (ported != null) {
+                            SaveRows(ported, e.label, saveRepository, saveIo, actions.onToast,
+                                showHeading = false)
+                        } else {
+                            Hint(locale.str(R.string.lib_saves_unavailable), size = 11.sp)
                         }
                     }
                 }
@@ -1333,7 +1407,7 @@ private fun RunOptions(
      */
     @Composable
     private fun SaveRows(ported: Ported, gameName: String, repository: SaveRepository, io: SaveIo,
-                         onToast: (String) -> Unit) {
+                         onToast: (String) -> Unit, showHeading: Boolean = true) {
         val locale = LocalAppLocale.current
         val scope = rememberCoroutineScope()
         val titleId = ported.titleId
@@ -1391,8 +1465,10 @@ private fun RunOptions(
             }
         }
 
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-        Text(locale.str(R.string.lib_section_saves), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        if (showHeading) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            Text(locale.str(R.string.lib_section_saves), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
             QuietButton(locale.str(R.string.lib_export_saves), onClick = {
                 exportLauncher.launch(repository.suggestedPackageName(titleId, gameName))
