@@ -378,3 +378,125 @@ static int quad_indices(uint32_t count, const uint8_t *src, int itype, int32_t f
     }
     return (int)(nq * 6);
 }
+
+// ---------------- DrawTexture ----------------
+#include "drawtex_vert.spv.h"
+#include "drawtex_frag.spv.h"
+
+// Clip a DrawTexture destination rect to its target and the game's scissor, in pixel-center terms (upstream draw_texture_rect): the rect is in the
+// target's pixels, and the scissor is in the same rows (S.sc is not flipped here: draw_tex's viewport is unflipped, unlike the game's draws)
+static VkRect2D draw_tex_rect(const NVNdrawTextureRegion *d, VkExtent2D size, const VkRect2D *sc) {
+    double left = fmax(0, fmin(d->x0, d->x1)), right = fmin((double)size.width, fmax(d->x0, d->x1));
+    double top = fmax(0, fmin(d->y0, d->y1)), bottom = fmin((double)size.height, fmax(d->y0, d->y1));
+    if (sc) {
+        left = fmax(left, (double)sc->offset.x); right = fmin(right, (double)sc->offset.x + sc->extent.width);
+        top = fmax(top, (double)sc->offset.y); bottom = fmin(bottom, (double)sc->offset.y + sc->extent.height);
+    }
+    if (!(left < right && top < bottom)) return (VkRect2D){0};
+    int x = (int)ceil(left - .5), y = (int)ceil(top - .5);
+    return (VkRect2D){{x, y}, {(uint32_t)((int)ceil(right - .5) - x), (uint32_t)((int)ceil(bottom - .5) - y)}};
+}
+
+// The fragment shader's push constants: the destination origin, the source origin, and the texels per destination pixel (signed: a flipped destination rect inverts the mapping)
+static void draw_tex_params(const p_draw_tex *c, float *p) {
+    float dw = c->d.x1 - c->d.x0, dh = c->d.y1 - c->d.y0;
+    p[0] = c->d.x0; p[1] = c->d.y0; p[2] = c->s.x0; p[3] = c->s.y0;
+    p[4] = (c->s.x1 - c->s.x0) / dw; p[5] = (c->s.y1 - c->s.y0) / dh;
+}
+
+typedef struct { uint32_t ncol, cfmt[8], dfmt, samples, wmask; } dtkey;   // wmask: 4 write-mask bits per target, as in S.chmask
+static struct { VkPipelineLayout pl; VkDescriptorSetLayout dsl; VkShaderModule vs, fs; int bad; dtkey k[32]; VkPipeline p[32]; int n; } g_dt;
+static VkPipeline dt_pipeline(uint32_t wmask) {
+    dtkey k; memset(&k, 0, sizeof k); k.ncol = (uint32_t)S.ncol; for (int i = 0; i < S.ncol && i < 8; i++) k.cfmt[i] = (uint32_t)S.cfmt[i];
+    k.dfmt = (uint32_t)S.dfmt; k.samples = S.samples ? S.samples : 1; k.wmask = wmask;
+    for (int i = 0; i < g_dt.n; i++) if (!memcmp(&g_dt.k[i], &k, sizeof k)) return g_dt.p[i];
+    if (g_dt.bad || g_dt.n == 32) return VK_NULL_HANDLE;
+    if (!g_dt.pl) {
+        VkDescriptorSetLayoutBinding b = {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
+        VkDescriptorSetLayoutCreateInfo dli = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, NULL, 0, 1, &b};
+        VkPushConstantRange pr = {VK_SHADER_STAGE_FRAGMENT_BIT, 0, 24};
+        VkPipelineLayoutCreateInfo li = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, 1, &g_dt.dsl, 1, &pr};
+        VkShaderModuleCreateInfo vi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, sizeof drawtex_vert_spv, drawtex_vert_spv}, fi = vi;
+        fi.codeSize = sizeof drawtex_frag_spv; fi.pCode = drawtex_frag_spv;
+        if (vkCreateDescriptorSetLayout(V.dev, &dli, NULL, &g_dt.dsl) || vkCreatePipelineLayout(V.dev, &li, NULL, &g_dt.pl) ||
+            vkCreateShaderModule(V.dev, &vi, NULL, &g_dt.vs) || vkCreateShaderModule(V.dev, &fi, NULL, &g_dt.fs)) { g_dt.bad = 1; return VK_NULL_HANDLE; }
+    }
+    VkPipelineShaderStageCreateInfo ss[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_VERTEX_BIT, g_dt.vs, "main", NULL},
+                                             {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_FRAGMENT_BIT, g_dt.fs, "main", NULL}};
+    VkPipelineVertexInputStateCreateInfo vin = {VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    VkPipelineInputAssemblyStateCreateInfo ia = {VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, NULL, 0, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0};
+    VkPipelineViewportStateCreateInfo vs = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, NULL, 0, 1, NULL, 1, NULL};
+    VkPipelineRasterizationStateCreateInfo rs = {VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO, NULL, 0, 0, 0, VK_POLYGON_MODE_FILL, VK_CULL_MODE_NONE, VK_FRONT_FACE_COUNTER_CLOCKWISE, 0, 0, 0, 0, 1.0f};
+    VkPipelineMultisampleStateCreateInfo ms = {VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO, NULL, 0, (VkSampleCountFlagBits)k.samples, 0, 0, NULL, 0, 0};
+    VkPipelineDepthStencilStateCreateInfo ds = {VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    VkPipelineColorBlendAttachmentState cba[8]; memset(cba, 0, sizeof cba);
+    for (uint32_t i = 0; i < k.ncol && i < 8; i++) cba[i].colorWriteMask = (wmask >> (4 * i)) & 0xf;   // blending off: DrawTexture draws without blending, as on Metal
+    VkPipelineColorBlendStateCreateInfo cb = {VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, NULL, 0, 0, 0, k.ncol, cba, {0, 0, 0, 0}};
+    VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo dy = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, NULL, 0, 2, dyn};
+    VkFormat cf[8]; for (uint32_t i = 0; i < k.ncol; i++) cf[i] = (VkFormat)k.cfmt[i];
+    VkFormat df = (VkFormat)k.dfmt; int has_stencil = df == VK_FORMAT_D24_UNORM_S8_UINT || df == VK_FORMAT_D32_SFLOAT_S8_UINT || df == VK_FORMAT_S8_UINT;
+    VkPipelineRenderingCreateInfo rci = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, NULL, 0, k.ncol, cf, df == VK_FORMAT_S8_UINT ? VK_FORMAT_UNDEFINED : df, has_stencil ? df : VK_FORMAT_UNDEFINED};
+    VkRenderPass prp = rp_on() ? rp_compat(k.ncol, k.cfmt, k.dfmt, k.samples) : VK_NULL_HANDLE;
+    VkGraphicsPipelineCreateInfo ci = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, prp ? NULL : &rci, 0, 2, ss, &vin, &ia, NULL, &vs, &rs, &ms, &ds, &cb, &dy, g_dt.pl, prp, 0, VK_NULL_HANDLE, -1};
+    VkPipeline p = VK_NULL_HANDLE;
+    if ((!prp && !V.has_dynrender) || vkCreateGraphicsPipelines(V.dev, V.pcache, 1, &ci, NULL, &p)) { VKRED_ONCE(116, "DrawTexture pipeline failed: the textured rectangle is skipped"); p = VK_NULL_HANDLE; }
+    vk_pipeline_cache_changed();
+    g_dt.k[g_dt.n] = k; g_dt.p[g_dt.n++] = p; return p;
+}
+
+// Draw a textured rectangle into the bound colour targets, as upstream's draw_texture.inc does: one render pass per target set after the pass in progress,
+// with the scissor and channel mask; replay analyses treat it as a texture copy. Blending is not applied. A source that is one of the bound colour targets
+// is skipped: sampling it in the same pass would read and write one image (a snapshot, as upstream does, is not implemented yet)
+static void draw_tex(const p_draw_tex *c) {
+    float dw = c->d.x1 - c->d.x0, dh = c->d.y1 - c->d.y0;
+    if (!(dw && dh) || dw != dw || dh != dh) return;   // an empty or NaN destination rect draws nothing
+    uint32_t tid = (uint32_t)c->h & 0xfffff, sid = (uint32_t)c->h >> 20;
+    if (!tid) { VKRED_ONCE(117, "DrawTexture with no texture handle"); return; }
+    const view_t *v; const tex_t *t;
+    vkimg_t *im = vk_tex_by_id(tid, &v, &t);
+    if (!t) { VKRED_ONCE(118, "DrawTexture handle %#x: no such texture", tid); return; }
+    int target = v && v->set_target ? v->target : t->d.target;
+    if (target != NVN_TEXTURE_TARGET_2D && target != NVN_TEXTURE_TARGET_RECTANGLE) { VKRED_ONCE(119, "DrawTexture of a non-2D target %d, skipped", target); return; }
+    const vkfmt_t *sf = vk_fmt(v && v->set_format ? v->format : t->d.format);
+    if (!sf || sf->depth || sf->stencil || sf->compressed || sf->is_int || sf->is_sint) { VKRED_ONCE(120, "DrawTexture of a depth, integer or compressed texture, skipped"); return; }
+    if (!im || im->samples > 1) { VKRED_ONCE(121, "DrawTexture of a multisampled or missing image, skipped"); return; }
+    VkSampler samp = sid ? vk_samp_by_id(sid) : VK_NULL_HANDLE;
+    if (!samp) { VKRED_ONCE(122, "DrawTexture handle has no texture or sampler"); return; }
+    vk_end_pass();   // pending clears and previous writes land before the draw's own pass
+    if (!begin_pass()) return;
+    for (int i = 0; i < S.ncol && i < 8; i++)
+        if (S.rt_has_col[i] && S.rt_col[i].pool == t->pool && S.rt_col[i].off == t->off && (S.chmask.mask >> (4 * i)) & 15) {
+            VKRED_ONCE(123, "DrawTexture source is a bound colour target: snapshotting not implemented, skipped"); return; }
+    if (S.color.blend_en) VKRED_ONCE(124, "DrawTexture with blending enabled draws without blending, as on Metal");
+    VkRect2D sc;
+    const VkRect2D *scp = NULL;
+    if (S.sc_set) { sc.offset.x = S.sc.x; sc.offset.y = S.sc.y; sc.extent.width = (uint32_t)(S.sc.w > 0 ? S.sc.w : 0); sc.extent.height = (uint32_t)(S.sc.h > 0 ? S.sc.h : 0); scp = &sc; }
+    VkRect2D r = draw_tex_rect(&c->d, (VkExtent2D){(uint32_t)S.pass_w, (uint32_t)S.pass_h}, scp);
+    if (!r.extent.width || !r.extent.height) return;
+    uint32_t wmask = 0;
+    for (int i = 0; i < S.ncol && i < 8; i++) {
+        const vkfmt_t *f = vk_fmt(S.rt_col[i].d.format);
+        uint32_t m = (S.chmask.mask >> (4 * i)) & 0xf;
+        if (!f || f->is_int || f->is_sint || f->depth || f->compressed) m = 0;   // integer, depth and compressed targets are not drawn
+        if (S.ncol > 1 && i == 0 && P_att[0].im == &g_s0_image) m = 0;   // slot 0's scratch (DM_VK_SLOT0_FILL): nothing written there
+        wmask |= m << (4 * i);
+    }
+    if (!wmask) return;
+    VkPipeline p = dt_pipeline(wmask); if (!p) return;
+    if (!pass_commit()) return;
+    VkImageView view = vk_tex_view(t, v, 1, 0, 0, &im);   // a 2D view of the source, as the fragment shader's sampler2D needs
+    if (!view) { VKRED_ONCE(125, "DrawTexture: no view for texture %#x", tid); return; }
+    VkDescriptorSet set = vk_alloc_set(g_dt.dsl);
+    VkDescriptorImageInfo ii = {samp, view, VK_IMAGE_LAYOUT_GENERAL};
+    VkWriteDescriptorSet w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, set, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &ii, NULL, NULL};
+    vkUpdateDescriptorSets(V.dev, 1, &w, 0, NULL);
+    VkCommandBuffer cb = vk_cmd();
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p); S.bound_pipe = VK_NULL_HANDLE;
+    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_dt.pl, 0, 1, &set, 0, NULL);
+    VkViewport vp = {0, 0, (float)S.pass_w, (float)S.pass_h, 0, 1}; vkCmdSetViewport(cb, 0, 1, &vp); vkCmdSetScissor(cb, 0, 1, &r);
+    float pc[6]; draw_tex_params(c, pc);
+    vkCmdPushConstants(cb, g_dt.pl, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 24, pc);
+    vkCmdDraw(cb, 3, 1, 0, 0);
+    g_bc_stale = 1;   // the next draw sets its viewport, scissor and bindings again (bc_fresh)
+}
