@@ -7,10 +7,12 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import com.nx.android.appstate.ExportState
 import com.nx.android.core.storage.AppPaths
 import com.nx.android.data.Configs
+import com.nx.android.data.FpsTargetSettings
 import com.nx.android.data.saves.SaveIo
 import com.nx.android.domain.ApkMetaStore
 import com.nx.android.domain.GameApkExportService
 import com.nx.android.domain.saves.SaveRepository
+import com.nx.android.domain.playback.EnvSwitchChoice
 import com.nx.android.domain.playback.RunOptionsRepository
 import com.nx.android.domain.playback.RunOptionsSnapshot
 import javax.inject.Inject
@@ -28,6 +30,8 @@ data class GameDetailUiState(
     val titleId: String? = null,
     val runOptions: RunOptionsSnapshot? = null,
     val runOptionsFailure: Throwable? = null,
+    /** 帧率限制（数据包 settings.txt 的 fps_target=）：0 游戏自己的，60/30。始终显示该行 */
+    val fpsTarget: Int = 0,
     /** 这局用的构建包（包记录的 built_from 文件夹名；"" = main 或旧包）：非空时管理下拉给「导出构建包」 */
     val builtCoreFolder: String = "",
 )
@@ -62,10 +66,11 @@ class GameDetailViewModel @Inject constructor(
         if (pack != null) {
             runOptionsJob?.cancel()
             runOptionsJob = viewModelScope.launch {
+                val target = FpsTargetSettings.read(pack)   // 几百字节的 settings.txt，直接在调用处读（ViewModel 测试的可控调度器不覆盖真实 IO 线程）
                 val core = Configs.builtFrom(pack)
                     .let { if (it.kind == "config") it.folder else "" }   // 同一个小 JSON，一并读出
                 if (mutableUiState.value.titleId == titleId) mutableUiState.value =
-                    mutableUiState.value.copy(builtCoreFolder = core)
+                    mutableUiState.value.copy(fpsTarget = target, builtCoreFolder = core)
                 runCatching { runOptionsRepository.read(pack) }.fold(
                     onSuccess = { snapshot ->
                         if (mutableUiState.value.titleId == titleId) mutableUiState.value =
@@ -81,7 +86,53 @@ class GameDetailViewModel @Inject constructor(
         }
     }
 
-    fun selectLanguage(language: String?) = updateRunOptions(language, mutableUiState.value.runOptions?.driver)
+    private val replay: EnvSwitchChoice get() = mutableUiState.value.runOptions?.replay ?: EnvSwitchChoice.FOLLOW
+    private val menuButton: EnvSwitchChoice get() = mutableUiState.value.runOptions?.menuButton ?: EnvSwitchChoice.FOLLOW
+    private val movieFast: EnvSwitchChoice get() = mutableUiState.value.runOptions?.movieFast ?: EnvSwitchChoice.FOLLOW
+    private val externalDisplay: Boolean get() = mutableUiState.value.runOptions?.externalDisplay ?: false
+
+    fun selectLanguage(language: String?) = updateRunOptions(language, mutableUiState.value.runOptions?.driver, replay, menuButton, movieFast, externalDisplay)
+
+    fun selectDriver(driver: String?) = updateRunOptions(mutableUiState.value.runOptions?.language, driver, replay, menuButton, movieFast, externalDisplay)
+
+    fun selectReplay(value: EnvSwitchChoice) = updateRunOptions(mutableUiState.value.runOptions?.language, mutableUiState.value.runOptions?.driver, value, menuButton, movieFast, externalDisplay)
+
+    fun selectMenuButton(value: EnvSwitchChoice) = updateRunOptions(mutableUiState.value.runOptions?.language, mutableUiState.value.runOptions?.driver, replay, value, movieFast, externalDisplay)
+
+    fun selectMovieFast(value: EnvSwitchChoice) = updateRunOptions(mutableUiState.value.runOptions?.language, mutableUiState.value.runOptions?.driver, replay, menuButton, value, externalDisplay)
+
+    fun selectExternalDisplay(value: Boolean) = updateRunOptions(mutableUiState.value.runOptions?.language, mutableUiState.value.runOptions?.driver, replay, menuButton, movieFast, value)
+
+    /** 帧率限制：写数据包 settings.txt 的 fps_target=，下次启动游戏生效（宿主只在启动时读一次） */
+    fun selectFpsTarget(target: Int) {
+        val pack = activePack ?: return
+        val titleId = mutableUiState.value.titleId ?: return
+        viewModelScope.launch {
+            FpsTargetSettings.write(pack, target)   // 几百字节的 settings.txt，直接在调用处写（同上）
+            if (mutableUiState.value.titleId == titleId) mutableUiState.value =
+                mutableUiState.value.copy(fpsTarget = target)
+        }
+    }
+
+    private fun updateRunOptions(language: String?, driver: String?, replay: EnvSwitchChoice,
+                                  menuButton: EnvSwitchChoice, movieFast: EnvSwitchChoice, externalDisplay: Boolean) {
+        val pack = activePack ?: return
+        val titleId = mutableUiState.value.titleId ?: return
+        runOptionsJob?.cancel()
+        runOptionsJob = viewModelScope.launch {
+            runCatching { runOptionsRepository.update(pack, language, driver, replay, menuButton, movieFast, externalDisplay) }.fold(
+                onSuccess = { snapshot ->
+                    if (mutableUiState.value.titleId == titleId) mutableUiState.value =
+                        mutableUiState.value.copy(runOptions = snapshot, runOptionsFailure = null)
+                },
+                onFailure = { failure ->
+                    if (failure is CancellationException) throw failure
+                    if (mutableUiState.value.titleId == titleId) mutableUiState.value =
+                        mutableUiState.value.copy(runOptionsFailure = failure)
+                },
+            )
+        }
+    }
 
     /** 「重建运行库」弹窗的数据：main、全局 edge、本游戏的配置三组；包记录的是哪份（被删了要说）、各有没有漂移 */
     data class BuildCoreChoice(
@@ -98,27 +149,6 @@ class GameDetailViewModel @Inject constructor(
     }
 
     // 构建核心的导入与删除在 设置 → 构建核心 的管理页（BuildCoresViewModel）；这里只读列表
-
-    fun selectDriver(driver: String?) = updateRunOptions(mutableUiState.value.runOptions?.language, driver)
-
-    private fun updateRunOptions(language: String?, driver: String?) {
-        val pack = activePack ?: return
-        val titleId = mutableUiState.value.titleId ?: return
-        runOptionsJob?.cancel()
-        runOptionsJob = viewModelScope.launch {
-            runCatching { runOptionsRepository.update(pack, language, driver) }.fold(
-                onSuccess = { snapshot ->
-                    if (mutableUiState.value.titleId == titleId) mutableUiState.value =
-                        mutableUiState.value.copy(runOptions = snapshot, runOptionsFailure = null)
-                },
-                onFailure = { failure ->
-                    if (failure is CancellationException) throw failure
-                    if (mutableUiState.value.titleId == titleId) mutableUiState.value =
-                        mutableUiState.value.copy(runOptionsFailure = failure)
-                },
-            )
-        }
-    }
 
     fun close(titleId: String) {
         if (mutableUiState.value.titleId != titleId) return

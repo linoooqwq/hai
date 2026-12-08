@@ -17,6 +17,29 @@ import java.nio.file.Files
 
 class RunOptionsRepositoryImplTest {
     @Test
+    fun `the external display switch round-trips and survives other edits`() = runBlocking {
+        val root = Files.createTempDirectory("nx2a-run-options-ext").toFile()
+        try {
+            val pack = File(root, "pack").apply { mkdirs() }
+            File(pack, "env.txt").writeText("# profile row\nDM_ROOT=/sdcard/x\n")
+            val repository = RunOptionsRepositoryImpl(Dispatchers.Unconfined, FakeDrivers(null))
+
+            assertEquals(false, repository.read(pack).externalDisplay)
+            repository.update(pack, null, null, externalDisplay = true)
+            assertEquals(true, repository.read(pack).externalDisplay)
+            // an edit that names the switch keeps it on
+            repository.update(pack, "ja", null, externalDisplay = true)
+            assertEquals(true, repository.read(pack).externalDisplay)
+            val env = File(pack, "env.txt").readText()
+            assertTrue(env.contains("NX2A_EXTERNAL_DISPLAY=1"))
+            assertTrue(env.contains("DM_LANG=ja"))
+            assertTrue(env.contains("DM_ROOT=/sdcard/x"))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `updates retain unrelated env rows and become visible on the next read`() = runBlocking {
         val root = Files.createTempDirectory("nx2a-run-options").toFile()
         try {

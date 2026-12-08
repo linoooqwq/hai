@@ -80,3 +80,39 @@ class ExternalDisplayTest(unittest.TestCase):
                 self.assertIn('org.nx2a.ExternalActivity'.encode('utf-16-le'), z.read('AndroidManifest.xml'))
             result = subprocess.run([*base, str(root / 'bad.apk'), str(key), '--activity', 'org.nx2a.ExternalActivity'], capture_output=True)
             self.assertNotEqual(result.returncode, 0)
+
+    def test_the_app_side_wiring_is_in_place(self):
+        """The app's own external display (the detail page's run option → GameActivity → the core's window)."""
+        # the neutral core's entry and the caps probe (front_input.h declares, front_android.c answers)
+        face = (ROOT / 'nxnative/dm/android/front_input.h').read_text(encoding='utf-8')
+        self.assertIn('void dm_front_external_window(ANativeWindow *w);', face)
+        self.assertIn('DM_FRONT_CAPS_EXTERNAL = 4', face)
+        self.assertIn('int dm_front_caps(void);', face)
+        core = (ROOT / 'nxnative/dm/android/front_android.c').read_text(encoding='utf-8')
+        self.assertIn('void dm_front_external_window(ANativeWindow *next)', core)
+        self.assertIn('int dm_front_caps(void) { return DM_FRONT_CAPS_EXTERNAL; }', core)
+        # the app's JNI adapter: the surface and the probe, on the com.nx.android surface
+        adapter = (ROOT / 'nxnative/dm/android/jni_android.c').read_text(encoding='utf-8')
+        self.assertIn('Java_com_nx_android_game_Native_externalSurface', adapter)
+        self.assertIn('Java_com_nx_android_game_Native_frontCaps', adapter)
+        # the Kotlin side: the JNI declarations, the restored listener, the start wiring
+        native = (ROOT / 'android/app/src/main/java/com/nx/android/game/Native.kt').read_text(encoding='utf-8')
+        self.assertIn('external fun externalSurface(surface: Surface?)', native)
+        self.assertIn('external fun frontCaps(): Int', native)
+        self.assertIn('FRONT_CAPS_EXTERNAL = 4', native)
+        self.assertTrue((ROOT / 'android/app/src/main/java/com/nx/android/game/ExternalDisplay.kt').is_file())
+        activity = (ROOT / 'android/app/src/main/java/com/nx/android/game/GameActivity.kt').read_text(encoding='utf-8')
+        self.assertIn('setupExternalDisplay()', activity)
+        self.assertIn('PackEnvStore.externalDisplay(File(packPath!!))', activity)
+        self.assertIn('Native.FRONT_CAPS_EXTERNAL', activity)
+        # the run option: the env row and the detail page's switch
+        env = (ROOT / 'android/app/src/main/java/com/nx/android/data/playback/PackEnvStore.kt').read_text(encoding='utf-8')
+        self.assertIn('NX2A_EXTERNAL_DISPLAY', env)
+        # the key must stay out of the DM_ namespace: the core's settings registry (dm_settings.c) warns [RED]
+        # for every DM_ name that no core code reads, and nothing in the core reads this app-owned row
+        self.assertNotIn('DM_EXTERNAL_DISPLAY', env)
+        detail = (ROOT / 'android/app/src/main/java/com/nx/android/feature/gamedetail/GameDetailScreen.kt').read_text(encoding='utf-8')
+        self.assertIn('drawer_external_display', detail)
+        for res in ('values', 'values-zh'):
+            strings = (ROOT / f'android/app/src/main/res/{res}/strings.xml').read_text(encoding='utf-8')
+            self.assertIn('lib_external_display_hint', strings)

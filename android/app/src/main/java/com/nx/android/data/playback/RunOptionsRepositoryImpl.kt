@@ -2,6 +2,7 @@ package com.nx.android.data.playback
 
 import com.nx.android.core.di.IoDispatcher
 import com.nx.android.domain.drivers.DriverRepository
+import com.nx.android.domain.playback.EnvSwitchChoice
 import com.nx.android.domain.playback.RunOptionsRepository
 import com.nx.android.domain.playback.RunOptionsSnapshot
 import dagger.Binds
@@ -28,9 +29,15 @@ class RunOptionsRepositoryImpl @Inject constructor(
         lock(pack).withLock { snapshot(pack) }
     }
 
-    override suspend fun update(pack: File, language: String?, driver: String?): RunOptionsSnapshot = withContext(io) {
+    override suspend fun update(
+        pack: File, language: String?, driver: String?,
+        replay: EnvSwitchChoice = EnvSwitchChoice.FOLLOW,
+        menuButton: EnvSwitchChoice = EnvSwitchChoice.FOLLOW,
+        movieFast: EnvSwitchChoice = EnvSwitchChoice.FOLLOW,
+        externalDisplay: Boolean = false,
+    ): RunOptionsSnapshot = withContext(io) {
         lock(pack).withLock {
-            PackEnvStore.set(pack, language, driver)
+            PackEnvStore.set(pack, language, driver, replay, menuButton, movieFast, externalDisplay)
             snapshot(pack)
         }
     }
@@ -50,6 +57,10 @@ class RunOptionsRepositoryImpl @Inject constructor(
             packDrivers = PackEnvStore.drivers(pack),
             language = current.first,
             driver = current.second,
+            replay = PackEnvStore.mtReplay(pack),
+            menuButton = PackEnvStore.menuButton(pack),
+            movieFast = PackEnvStore.movieFast(pack),
+            externalDisplay = PackEnvStore.externalDisplay(pack),
         )
     }
 

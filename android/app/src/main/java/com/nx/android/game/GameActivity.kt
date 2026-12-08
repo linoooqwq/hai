@@ -712,12 +712,14 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     // ---- 外接屏：游戏到大屏上，手机当手柄 ----
 
     /**
-     * 外接屏的承载：这个宿主能不能接第二个窗口，开关与那块屏的 presentation。
-     * 宿主启动之后才问得出能力位（老运行时没有那个入口）；页面被重建时也走这里，
-     * 外接屏的模式跟着新页面继续（上一个页面收掉时游戏先回到手机，新页面再把它送上去）。
+     * 外接屏：这个游戏的包开了这个模式（包的 env.txt 里 NX2A_EXTERNAL_DISPLAY=1）且运行库有这个能力
+     * （frontCaps 探测，旧运行库没有该符号——runCatching 探到 0 就当作不支持）才开。外接屏对象一直建着，
+     * 抽屉里的开关随时能即时开/关；开关按游戏记在包的 env.txt 里，行缺失 = 关。全局偏好
+     * （PrefsStore.EXTERNAL_DISPLAY）不再生效，旧值也不再读。
+     * Presentation 属于这个 Activity，页面被系统重建时这里会再走一遍，新实例把外接屏接回来。
      */
     private fun setupExternalDisplay() {
-        if (externalDisplay != null) return
+        if (externalDisplay != null || packPath.isNullOrEmpty()) return
         externalSupported = runCatching { Native.frontCaps() }.getOrDefault(0) and Native.FRONT_CAPS_EXTERNAL != 0
         externalDisplay = ExternalDisplay(this, object : ExternalDisplay.Listener {
             override fun surfaceChanged(surface: Surface, width: Int, height: Int) {
@@ -729,8 +731,10 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                 setScreenBlank(false)
             }
         })
-        // 玩家开过这个模式吗（App 的偏好是唯一真值）
-        externalOn = PrefsStore(this).bool(PrefsStore.EXTERNAL_DISPLAY, false)
+        // 每游戏单独设：包的 env.txt 里 NX2A_EXTERNAL_DISPLAY=1 才开，行缺失 = 关；
+        // 全局偏好（PrefsStore.EXTERNAL_DISPLAY）不再生效，旧值也不再读。
+        // 外接屏对象一直建着：抽屉里的开关随时能即时开/关（setExternal），不只靠启动时这一读。
+        externalOn = PackEnvStore.externalDisplay(File(packPath!!))
         if (externalOn && externalSupported) startExternal()
     }
 
@@ -755,10 +759,18 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         if (::screenBlank.isInitialized) screenBlank.visibility = if (on) View.VISIBLE else View.GONE
     }
 
-    /** 抽屉的开关：外接屏模式（即时生效：插上屏就切过去，拔掉就切回来） */
+    /** 抽屉的开关：外接屏模式（即时生效：插上屏就切过去，拔掉就切回来）。开关按游戏记：写进包的 env.txt
+     * （NX2A_EXTERNAL_DISPLAY=1），下次启动照旧；全局偏好不再写也不再读。 */
     private fun setExternal(on: Boolean) {
         externalOn = on
-        PrefsStore(this).put(PrefsStore.EXTERNAL_DISPLAY, on)
+        packPath?.let { path ->
+            val pack = File(path)
+            val (lang, drv) = PackEnvStore.current(pack)
+            lifecycleScope.launch(Dispatchers.IO) {
+                PackEnvStore.set(pack, lang, drv, PackEnvStore.mtReplay(pack),
+                    PackEnvStore.menuButton(pack), PackEnvStore.movieFast(pack), on)
+            }
+        }
         if (on) startExternal() else stopExternal()
     }
 

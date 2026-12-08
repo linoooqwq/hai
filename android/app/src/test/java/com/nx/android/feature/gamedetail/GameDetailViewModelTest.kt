@@ -10,6 +10,7 @@ import com.nx.android.domain.ChannelState
 import com.nx.android.domain.GameApkExport
 import com.nx.android.domain.GameApkExportService
 import com.nx.android.domain.GameRef
+import com.nx.android.domain.playback.EnvSwitchChoice
 import com.nx.android.domain.playback.RunOptionsRepository
 import com.nx.android.domain.playback.RunOptionsSnapshot
 import com.nx.android.domain.saves.SaveRepository
@@ -68,6 +69,35 @@ class GameDetailViewModelTest {
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `the external display switch round-trips and other selectors keep it`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val options = FakeRunOptionsRepository()
+        val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(), options,
+            FakeExportService(), ExportState(), FakeApkMetaStore())
+        try {
+            vm.open(TITLE_ONE, File("/games/one"))
+            advanceUntilIdle()
+
+            vm.selectExternalDisplay(true)
+            advanceUntilIdle()
+            assertEquals(true, vm.uiState.value.runOptions?.externalDisplay)
+            // another switch's edit threads the boolean back: forgetting it would drop the env row
+            vm.selectReplay(EnvSwitchChoice.ON)
+            advanceUntilIdle()
+            assertEquals(EnvSwitchChoice.ON, vm.uiState.value.runOptions?.replay)
+            assertEquals(true, vm.uiState.value.runOptions?.externalDisplay)
+            vm.selectExternalDisplay(false)
+            advanceUntilIdle()
+            assertEquals(false, vm.uiState.value.runOptions?.externalDisplay)
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
     private class FakeRunOptionsRepository : RunOptionsRepository {
         val readPacks = mutableListOf<File>()
         private val values = mutableMapOf<String, RunOptionsSnapshot>()
@@ -75,8 +105,13 @@ class GameDetailViewModelTest {
             readPacks += pack
             return values.getOrPut(pack.path) { RunOptionsSnapshot(language = null, driver = null) }
         }
-        override suspend fun update(pack: File, language: String?, driver: String?): RunOptionsSnapshot =
-            RunOptionsSnapshot(language = language, driver = driver).also { values[pack.path] = it }
+        override suspend fun update(
+            pack: File, language: String?, driver: String?,
+            replay: EnvSwitchChoice, menuButton: EnvSwitchChoice, movieFast: EnvSwitchChoice,
+            externalDisplay: Boolean,
+        ): RunOptionsSnapshot =
+            RunOptionsSnapshot(language = language, driver = driver, replay = replay,
+                menuButton = menuButton, movieFast = movieFast, externalDisplay = externalDisplay).also { values[pack.path] = it }
     }
 
     private class FakeSaveRepository : SaveRepository {

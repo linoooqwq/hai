@@ -126,6 +126,7 @@ import com.nx.android.domain.saves.SaveRepository
 import com.nx.android.domain.saves.SaveSource
 import com.nx.android.domain.saves.SaveTarget
 import com.nx.android.data.saves.SaveIo
+import com.nx.android.domain.playback.EnvSwitchChoice
 import com.nx.android.domain.playback.RunOptionsSnapshot
 import com.nx.android.app.AppActions
 import com.nx.android.core.ui.LocalAppLocale
@@ -136,6 +137,7 @@ import com.nx.android.feature.filepicker.PickerRequest
 import com.nx.android.core.ui.components.PickRow
 import com.nx.android.core.ui.components.QuietButton
 import com.nx.android.core.ui.components.StatusDot
+import com.nx.android.core.ui.components.SwitchRow
 import com.nx.android.core.ui.components.rememberPageScroll
 import com.nx.android.core.ui.components.rememberGameIcon
 import com.nx.android.core.ui.components.sizeText
@@ -259,7 +261,10 @@ fun GameDetailRoute(lib: LibraryState, port: PortState,
     }
     GameDetailScreen(lib, port, e, installedDrivers, viewModel.saveRepository, viewModel.saveIo,
         viewModel.exportService, viewModel.exportState, viewModel.apkMetaStore,
-        uiState, viewModel::selectLanguage, viewModel::selectDriver, actions, onGoBuilds, onRequest, onClose,
+        uiState, viewModel::selectLanguage, viewModel::selectDriver, viewModel::selectReplay,
+        viewModel::selectFpsTarget, viewModel::selectMenuButton, viewModel::selectMovieFast,
+        viewModel::selectExternalDisplay,
+        actions, onGoBuilds, onRequest, onClose,
         navActive = navActive, onOpenAgent = onOpenAgent, agentVisible = agentVisible,
         onExportBuildCore = onExportBuildCore,
         onRebuildRequest = { pack, label -> rebuildCoreFor = pack to label })
@@ -272,6 +277,11 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                         apkMetaStore: ApkMetaStore,
                         detailState: GameDetailUiState,
                         onSelectLanguage: (String?) -> Unit, onSelectDriver: (String?) -> Unit,
+                        onSelectReplay: (EnvSwitchChoice) -> Unit,
+                        onSelectFpsTarget: (Int) -> Unit,
+                        onSelectMenuButton: (EnvSwitchChoice) -> Unit,
+                        onSelectMovieFast: (EnvSwitchChoice) -> Unit,
+                        onSelectExternalDisplay: (Boolean) -> Unit,
                         actions: AppActions, onGoBuilds: () -> Unit,
                         onRequest: (PickerRequest) -> Unit, onClose: () -> Unit,
                         navActive: Boolean = false, onOpenAgent: () -> Unit = {},
@@ -943,8 +953,11 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                     }
                     DetailTab.RUN -> {
                         if (status == GameStatus.DONE && ported != null) {
-                            RunOptions(installedDrivers, detailState.runOptions,
-                                detailState.runOptionsFailure, onSelectLanguage, onSelectDriver)
+                            RunOptions(installedDrivers, detailState.runOptions, detailState.runOptionsFailure,
+                                detailState.fpsTarget,
+                                onSelectLanguage, onSelectDriver, onSelectFpsTarget, onSelectReplay,
+                                onSelectMenuButton, onSelectMovieFast,
+                                detailState.runOptions?.externalDisplay ?: false, onSelectExternalDisplay)
                         } else {
                             Hint(locale.str(R.string.lib_run_options_unavailable), size = 11.sp)
                         }
@@ -1419,10 +1432,33 @@ private fun RunOptions(
     installed: List<Driver>,
     options: RunOptionsSnapshot?,
     failure: Throwable?,
+    fpsTarget: Int,
     onSelectLanguage: (String?) -> Unit,
     onSelectDriver: (String?) -> Unit,
+    onSelectFpsTarget: (Int) -> Unit,
+    onSelectReplay: (EnvSwitchChoice) -> Unit,
+    onSelectMenuButton: (EnvSwitchChoice) -> Unit,
+    onSelectMovieFast: (EnvSwitchChoice) -> Unit,
+    externalDisplay: Boolean,
+    onSelectExternalDisplay: (Boolean) -> Unit,
 ) {
     val systemDriver = stringResource(R.string.driver_system_default)
+    val follow = stringResource(R.string.lib_replay_follow)
+    val switchChoices = listOf(
+        "" to follow,
+        "1" to stringResource(R.string.lib_replay_on),
+        "0" to stringResource(R.string.lib_replay_off),
+    )
+    fun valueOf(choice: EnvSwitchChoice) = when (choice) {
+        EnvSwitchChoice.ON -> "1"
+        EnvSwitchChoice.OFF -> "0"
+        EnvSwitchChoice.FOLLOW -> ""
+    }
+    fun choiceOf(value: String) = when (value) {
+        "1" -> EnvSwitchChoice.ON
+        "0" -> EnvSwitchChoice.OFF
+        else -> EnvSwitchChoice.FOLLOW
+    }
     if (options != null) {
         PickRow(stringResource(R.string.lib_section_language), options.languages, options.language,
             onSelect = onSelectLanguage, fallback = systemDriver)
@@ -1433,6 +1469,26 @@ private fun RunOptions(
             // (an absent row is where the default driver goes)
             onSelect = { value -> onSelectDriver(value) }, fallback = systemDriver,
             hint = stringResource(R.string.driver_pick_hint))
+        // 帧率限制：写数据包 settings.txt 的 fps_target=，下次启动生效。只有部分游戏支持（描述里说明）
+        PickRow(stringResource(R.string.lib_fps_target),
+            listOf("0" to stringResource(R.string.lib_fps_target_game), "60" to "60", "30" to "30"),
+            fpsTarget.toString(),
+            onSelect = { onSelectFpsTarget(it.toIntOrNull() ?: 0) }, fallback = stringResource(R.string.lib_fps_target_game),
+            hint = stringResource(R.string.lib_fps_target_hint))
+        PickRow(stringResource(R.string.lib_mt_replay), switchChoices, valueOf(options.replay),
+            onSelect = { onSelectReplay(choiceOf(it)) }, fallback = follow,
+            hint = stringResource(R.string.lib_mt_replay_hint))
+        PickRow(stringResource(R.string.lib_menu_button), switchChoices, valueOf(options.menuButton),
+            onSelect = { onSelectMenuButton(choiceOf(it)) }, fallback = follow,
+            hint = stringResource(R.string.lib_menu_button_hint))
+        PickRow(stringResource(R.string.lib_movie_fast), switchChoices, valueOf(options.movieFast),
+            onSelect = { onSelectMovieFast(choiceOf(it)) }, fallback = follow,
+            hint = stringResource(R.string.lib_movie_fast_hint))
+        // 外接屏：两态开关（它没有档案值可跟随）。开了之后游戏画上插着的显示器，本机变手柄；
+        // 旧运行库的游戏要先「重新构建」一次（游戏页），运行库不支持时开了也只是不开。
+        SwitchRow(stringResource(R.string.drawer_external_display), externalDisplay,
+            note = stringResource(R.string.lib_external_display_hint),
+            onChange = onSelectExternalDisplay)
     } else {
         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
     }
