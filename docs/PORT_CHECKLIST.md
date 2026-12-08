@@ -13,7 +13,7 @@ with — the game is not missing on Android.
 
 These have an official Android release too, and are ported here anyway: Unpacking.
 
-**80 / 194 ported**
+**81 / 195 ported**
 
 This file is generated: `python3 docs/gen_tables.py` reads the profiles and writes it. The facts
 in a row are the profile's own — the name and the version from `game.tsv`, the status, the note
@@ -45,7 +45,7 @@ the author of the commit that introduced them.
 - [ ] Big Brain Academy: Brain vs. Brain · `0100620012D6E000` · 1.2.0
 - [x] Blasphemous 2 · `010040801A4C8000` · playable · update 1.0.8 · 60 fps · ported by @shirai91
 - [ ] Brain Memory Training Academy · `0100F5D01DA3A000` · 1.0.0
-- [x] Brotato · `01002EF01A316000` · playable · 1.1.15.4 Xiaomi 23117RK66C
+- [x] Brotato · `01002EF01A316000` · playable · 1.1.15.4 Xiaomi 23117RK66C · ported by @linoooqwq
 - [ ] Burnout Paradise Remastered · `0100DBF01000A000` · 1.0.0
 - [x] Captain Toad: Treasure Tracker · `01009BF0072D4000` · playable · update 1.4.2 · 60 fps · ported by @shirai91
 - [x] Cardfight!! Vanguard Dear Days 2 · `0100B6F01DAF6000` · playable · update 1.7.2 · 30 fps, 60 with the 60 fps box · tested on the AYN Odin 2 with a Turnip driver · ported by @rospec14
@@ -187,6 +187,7 @@ the author of the commit that introduced them.
 - [x] Tales of Berseria Remastered · `01003FD01F22E000` · playable · v262144 (1.0.5) Sony XQ-DQ72 (Adreno 740) and OnePlus 15 (Snapdragon 8 Elite Gen 5) · ported by @C1oudust
 - [x] Tales of Eternia Remastered · `010006E0230AC000` · playable · update 2.0.0 · 60 fps · ported by @shirai91
 - [ ] Team Sonic Racing · `010092B0091D0000` · 1.0.3
+- [x] Teenage Mutant Ninja Turtles: Shredder's Revenge · `0100BB8017F24000` · playable · v589824 Xiaomi 23117RK66C (Android 16) · ported by @zFitness
 - [ ] The Binding of Isaac: Rebirth · `01009BC00C38A000` · 1.0
 - [ ] The Great Ace Attorney Chronicles · `010036E00FB20000` · 1.0.0
 - [x] The Great Ace Attorney Chronicles · `0100D7F00FAAA000` · wip · v0 OPPO Pad OPD2101 (Snapdragon 870, Adreno 650, Android 15) · ported by @qzj112223
