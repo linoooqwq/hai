@@ -10,3 +10,5 @@ CUTS = {
     (0x1ed88, 'a88d4bb828feff34fb031faaed0b00f91a0000141f2003d5', 'a88d4bb828feff3708feff34fb031faaed0b00f919000014', 'merge loop entry: ldr count; tbnz w8, #31, skip (garbage count from an uninitialized 0xFF-filled bucket) → cbz count, skip; counts 0-11 unchanged'),
   ],
 }
+
+# test-only: auto-release verification 2026-12-10, reverted right after (fd182b9f check)
