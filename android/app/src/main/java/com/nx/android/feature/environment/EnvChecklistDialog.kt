@@ -280,11 +280,13 @@ private fun ProfilesOptionsDialog(
                     SourceOption(
                         stringResource(R.string.profiles_source_official),
                         selected = source == ProfilesSource.OFFICIAL,
+                        modifier = Modifier.weight(1f),
                         onClick = { onSource(ProfilesSource.OFFICIAL) },
                     )
                     SourceOption(
                         stringResource(R.string.profiles_source_fork),
                         selected = source == ProfilesSource.FORK,
+                        modifier = Modifier.weight(1f),
                         onClick = { onSource(ProfilesSource.FORK) },
                     )
                 }
@@ -324,9 +326,9 @@ private fun ProfilesOptionsDialog(
 
 /** One source to fetch the package from: the chosen one is shown, not offered again */
 @Composable
-private fun SourceOption(title: String, selected: Boolean, onClick: () -> Unit) {
+private fun SourceOption(title: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Box(
-        Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
+        modifier.clip(RoundedCornerShape(12.dp))
             .border(1.dp,
                 if (selected) NxPalette.Cream else MaterialTheme.colorScheme.outlineVariant,
                 RoundedCornerShape(12.dp))
