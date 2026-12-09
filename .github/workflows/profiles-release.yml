@@ -1,0 +1,58 @@
+# The fork's profiles release: when a game profile changes, tag this build's version,
+# make the release, and ask the app build to attach the APK and the profiles package to it.
+#
+# The tag build in android-apk.yml waits for the release to exist (up to about 6 minutes) before
+# uploading, so the release is made first and the build is triggered after. A tag pushed with
+# GITHUB_TOKEN does not trigger a workflow on its own (the platform holds those events back,
+# except workflow_dispatch and repository_dispatch), so the build is started with an explicit dispatch.
+name: Profiles release
+
+on:
+  push:
+    branches: [android]
+    paths:
+      - 'nxnative/dm/games/**'
+      - 'porter/revision.py'
+
+# Two profile pushes close together run one after the other: no release is lost.
+concurrency:
+  group: profiles-release
+  cancel-in-progress: false
+
+permissions:
+  contents: write   # make the tag and the release
+  actions: write    # dispatch the app build
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      # The tag is the app's version with the v in front, the same spelling the app itself uses.
+      - name: the tag
+        id: tag
+        run: |
+          ver="v$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' android/app/build.gradle.kts)"
+          echo "tag=$ver" >> "$GITHUB_OUTPUT"
+      # A tag of the same version is pushed again when the profiles change: the release is rebuilt.
+      - name: move the tag
+        run: |
+          git tag -f "${{ steps.tag.outputs.tag }}"
+          git push origin "${{ steps.tag.outputs.tag }}" --force
+      # No --prerelease: the app reads the latest release to find a package, and the platform
+      # skips pre-releases there.
+      - name: make the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "${{ steps.tag.outputs.tag }}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
+            gh release create "${{ steps.tag.outputs.tag }}" --repo "$GITHUB_REPOSITORY" \
+              --title "${{ steps.tag.outputs.tag }}" --notes "fork profiles release"
+      # A tag pushed with GITHUB_TOKEN does not start the tag build on its own: dispatch it.
+      # The dispatched run's ref is the tag, so the upload steps' tag condition holds.
+      - name: dispatch the app build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run android-apk.yml --ref "${{ steps.tag.outputs.tag }}"
