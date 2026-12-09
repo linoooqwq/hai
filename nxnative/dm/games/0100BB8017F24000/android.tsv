@@ -8,12 +8,16 @@
 # DM_MOVIE_FAST=1 (2026-12-09): the 1080p intro video is converted to RGBA (movie_avc.c) and written into the game's block-linear texture (WriteTexels) every frame.
 # On a Lenovo Y700 2nd (SD 8+ Gen1, Turnip Gen8 V39) the scalar path left frame work at p50 20-25 ms and the video at ~0.5x; with the NEON conversion
 # (9.9 -> 3.3 ms, bit-exact) and the GOB-at-a-time copies, frame work is p50 ~16 ms and the first play runs at 0.93x, ~58 fps.
+# DM_ADAPTIVE_FPS=0 (2026-12-09): the adaptive frame rate judges the video frames' p90 work, not the p50: with DM_MOVIE_FAST=1 the frame work is p50 ~16 ms
+# at 60 fps, but the video's slower frames (p90 ~36 ms) stepped it down to 30 fps (40 fps at 34 s, 30 fps at 42 s) and it never climbed back, so the
+# intro video ran at ~0.5x. With the rate off the same run plays the intro at 0.93x, ~58 fps on a cool device (0.77x, ~48 fps when warm), and the menu at 60 fps.
 status	playable
 tested	v589824 Xiaomi 23117RK66C (Android 16)
 package	org.nx2a.t0100bb8017f24000
 orientation	landscape
 env	DM_ONLINE_SDK=1
 env	DM_MOVIE_FAST=1
+env	DM_ADAPTIVE_FPS=0
 readme_name	Teenage Mutant Ninja Turtles: Shredder's Revenge
 readme_image	docs/images/tmnt-shredders-revenge.jpg
 readme_tag	v0.4.1
