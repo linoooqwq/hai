@@ -454,12 +454,13 @@ static void draw_tex(const p_draw_tex *c) {
     uint32_t tid = (uint32_t)c->h & 0xfffff, sid = (uint32_t)c->h >> 20;
     if (!tid) { VKRED_ONCE(117, "DrawTexture with no texture handle"); return; }
     const view_t *v; const tex_t *t;
-    vkimg_t *im = vk_tex_by_id(tid, &v, &t);
+    vk_tex_by_id(tid, &v, &t);   // presence only: its return is the sentinel (vkimg_t *)1, never an image (draw_tex read im->samples off it and faulted at 0x41 on TMNT's first video frame)
     if (!t) { VKRED_ONCE(118, "DrawTexture handle %#x: no such texture", tid); return; }
     int target = v && v->set_target ? v->target : t->d.target;
     if (target != NVN_TEXTURE_TARGET_2D && target != NVN_TEXTURE_TARGET_RECTANGLE) { VKRED_ONCE(119, "DrawTexture of a non-2D target %d, skipped", target); return; }
     const vkfmt_t *sf = vk_fmt(v && v->set_format ? v->format : t->d.format);
     if (!sf || sf->depth || sf->stencil || sf->compressed || sf->is_int || sf->is_sint) { VKRED_ONCE(120, "DrawTexture of a depth, integer or compressed texture, skipped"); return; }
+    vkimg_t *im = vk_tex(t);   // the real image (created/uploaded as needed): vk_tex_view below re-resolves the same one
     if (!im || im->samples > 1) { VKRED_ONCE(121, "DrawTexture of a multisampled or missing image, skipped"); return; }
     VkSampler samp = sid ? vk_samp_by_id(sid) : VK_NULL_HANDLE;
     if (!samp) { VKRED_ONCE(122, "DrawTexture handle has no texture or sampler"); return; }

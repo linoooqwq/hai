@@ -1,7 +1,9 @@
 """nvnCommandBufferDrawTexture (TMNT's black screen): the Vulkan host draws the textured rectangle its MonoGame/Paris engine draws video, menu and
 sprites through, as upstream seedds/nxnative does for Streets of Rage 4. The C harness checks the two pure pieces of the executor (gfx_vk_exec_draws.inc):
 draw_tex_rect clips the destination rect to its target and the game's scissor, and draw_tex_params builds the fragment shader's push constants. The
-Python checks assert the handler, op, payload and walker case are all in place, so the call no longer hits the unimplemented-function stub."""
+Python checks assert the handler, op, payload and walker case are all in place, so the call no longer hits the unimplemented-function stub.
+Crash fix (2026-12-09, TMNT's first video frame): vk_tex_by_id returns the presence-only sentinel (vkimg_t *)1, never an image; draw_tex read
+im->samples off it and faulted at 0x41 (samples sits at offset 0x40 in vkimg_t). The image must come from vk_tex(t), as here and in the pass code."""
 from pathlib import Path
 import shutil
 import subprocess
@@ -102,3 +104,12 @@ class DrawTextureWiring(unittest.TestCase):
         self.assertIn('"drawtex_frag.spv.h"', draws)
         self.assertTrue((ROOT / 'nxnative/dm/android/shaders/drawtex.vert').exists())
         self.assertTrue((ROOT / 'nxnative/dm/android/shaders/drawtex.frag').exists())
+
+    def test_image_comes_from_vk_tex_not_the_lookup_sentinel(self):
+        # vk_tex_by_id returns the presence-only sentinel (vkimg_t *)1: reading im->samples off it faulted at 0x41 on TMNT's first video frame
+        # (samples is at offset 0x40 in vkimg_t). draw_tex must resolve the real image with vk_tex(t) and never dereference the lookup's return.
+        draws = (ROOT / 'nxnative/dm/android/gfx_vk_exec_draws.inc').read_text(encoding='utf-8')
+        body = draws[draws.index('static void draw_tex(const p_draw_tex *c)'):]   # draw_tex is the last function in the file
+        self.assertNotIn('vkimg_t *im = vk_tex_by_id', body)
+        self.assertIn('vkimg_t *im = vk_tex(t);', body)
+        self.assertIn('if (!im || im->samples > 1)', body)
