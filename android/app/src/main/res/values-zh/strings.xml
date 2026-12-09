@@ -419,6 +419,10 @@
     <string name="profiles_local_hint">从手机存储里选一个档案包（zip）</string>
     <string name="profiles_downloading">下载中 %1$d%%</string>
     <string name="profiles_update_failed">下载失败：%1$s</string>
+    <string name="profiles_source_official">官方发布</string>
+    <string name="profiles_source_fork">Fork 发布</string>
+    <string name="profiles_source_hint">官方发布只有官方档案，Fork 发布还包含自修档案</string>
+    <string name="profiles_retry_other_source">换个源再试一次</string>
     <string name="profiles_pick">选游戏档案包（zip）</string>
     <string name="profiles_imported_toast">已导入 %1$d 个游戏档案</string>
     <string name="profiles_import_failed">档案导入失败：%1$s</string>

@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.nx.android.domain.EnvCheck
 import com.nx.android.domain.PhantomCheck
 import com.nx.android.domain.ProfilesPackage
+import com.nx.android.domain.ProfilesSource
 import com.nx.android.appstate.EnvCheckState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
@@ -28,6 +29,7 @@ data class EnvironmentCheckUiState(
     val profilesCount: Int = 0,
     val profilesLabel: String = "",
     val profilesDiffer: Boolean = false,
+    val profilesSource: ProfilesSource = ProfilesSource.OFFICIAL,
     val importingProfiles: Boolean = false,
     val packageUpdate: ProfilesPackage.Update = ProfilesPackage.Update.Idle,
 )
@@ -52,6 +54,7 @@ class EnvironmentCheckViewModel @Inject constructor(
             profilesCount = checks.profilesCount,
             profilesLabel = checks.profilesLabel,
             profilesDiffer = checks.profilesDiffer,
+            profilesSource = checks.profilesSource,
             importingProfiles = checks.importingProfiles,
             packageUpdate = checks.packageUpdate,
         )
@@ -66,4 +69,10 @@ class EnvironmentCheckViewModel @Inject constructor(
 
     /** Calls the download off */
     fun cancelPackageUpdate() = checks.cancelPackageUpdate()
+
+    /** Fetches the profiles package from the given release from now on */
+    fun useProfilesSource(source: ProfilesSource) = checks.useProfilesSource(source)
+
+    /** Fetches the package again from the other source: the failed download's retry */
+    fun retryProfilesViaOtherSource(onDone: (Boolean) -> Unit) = checks.retryProfilesViaOtherSource(onDone)
 }

@@ -59,6 +59,9 @@ object UpdateVersion {
     /** The fork's own page on GitHub: the source, the issues and the releases all live there */
     const val REPO_URL = "https://github.com/zFitness/nx2androidX"
 
+    /** The fork of this app on GitHub: its releases carry the profiles package with the self-fixed profiles */
+    const val FORK_REPO_URL = "https://github.com/linoooqwq/hai"
+
     /** The release page of the fork: it redirects to the newest release's tag */
     const val RELEASES_LATEST_URL = "$REPO_URL/releases/latest"
 

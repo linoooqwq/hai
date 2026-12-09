@@ -18,6 +18,7 @@ import com.nx.android.domain.DoctorOutput
 import com.nx.android.domain.EnvCheck
 import com.nx.android.domain.PhantomCheck
 import com.nx.android.domain.ProfilesPackage
+import com.nx.android.domain.ProfilesSource
 import com.nx.android.domain.environment.EnvironmentSetup
 import com.nx.android.domain.environment.GuestProcessLauncher
 import com.nx.android.core.storage.AppPaths
@@ -166,6 +167,24 @@ class EnvCheckState @Inject constructor(
 
     /** The online update of the package: idle, on its way, or it did not work out */
     var packageUpdate by mutableStateOf<ProfilesPackage.Update>(ProfilesPackage.Update.Idle); private set
+
+    /**
+     * Which release the profiles package is fetched from: the official release, or the fork's own
+     * (which also carries the self-fixed profiles). Remembered, so the choice survives a restart;
+     * an unknown stored value falls back to the official release.
+     */
+    var profilesSource by mutableStateOf(readProfilesSource()); private set
+
+    /** Fetches the package from the given release from now on, and remembers the choice */
+    fun useProfilesSource(source: ProfilesSource) {
+        profilesSource = source
+        prefs.put(PrefsStore.PROFILES_SOURCE, source.name)
+    }
+
+    /** The remembered source, read from the preferences */
+    private fun readProfilesSource(): ProfilesSource =
+        runCatching { ProfilesSource.valueOf(prefs.str(PrefsStore.PROFILES_SOURCE, ProfilesSource.OFFICIAL.name)) }
+            .getOrDefault(ProfilesSource.OFFICIAL)
 
     /** A download is running: the next one does not start */
     @Volatile private var packageDownloading = false
@@ -341,22 +360,34 @@ class EnvCheckState @Inject constructor(
     }
 
     /**
-     * Where the package may be.
+     * Fetches the package again from the other source: the failed download's retry.
+     *
+     * The source is switched and remembered, then the download runs again from the start.
+     * A download that is already running is left alone: the button that calls this is off while one runs.
+     */
+    fun retryProfilesViaOtherSource(onDone: (Boolean) -> Unit) {
+        useProfilesSource(if (profilesSource == ProfilesSource.OFFICIAL) ProfilesSource.FORK else ProfilesSource.OFFICIAL)
+        updateProfiles(onDone)
+    }
+
+    /**
+     * Where the package may be: the release of the source the player chose.
      *
      * This build's release first: it carries the package this build made. Then the newest release: its
      * package is a valid one, but not this build's (its name is not even the one this build knows), so it
      * is taken as it comes.
      */
     private fun packageCandidates(): List<String> {
+        val repo = profilesSource.repoUrl
         val out = mutableListOf<String>()
         val name = profilesExpectedName
         if (name.isNotEmpty()) {
-            out += ProfilesPackage.assetUrl(ProfilesPackage.tag(BuildConfig.VERSION_NAME), name)
+            out += ProfilesPackage.assetUrl(repo, ProfilesPackage.tag(BuildConfig.VERSION_NAME), name)
         }
-        val latest = runCatching { runBlocking { UpdateChecker.latestTag() }.getOrThrow() }.getOrNull()
+        val latest = runCatching { runBlocking { UpdateChecker.latestTag(repo) }.getOrThrow() }.getOrNull()
         if (latest != null) {
-            for (n in runCatching { ProfilesDownloader.packagesOf(latest) }.getOrDefault(emptyList())) {
-                val url = ProfilesPackage.assetUrl(latest, n)
+            for (n in runCatching { ProfilesDownloader.packagesOf(repo, latest) }.getOrDefault(emptyList())) {
+                val url = ProfilesPackage.assetUrl(repo, latest, n)
                 if (!out.contains(url)) out += url
             }
         }

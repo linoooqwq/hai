@@ -44,6 +44,7 @@ import com.nx.android.data.PhantomFix
 import com.nx.android.domain.EnvCheck
 import com.nx.android.domain.PhantomCheck
 import com.nx.android.domain.ProfilesPackage
+import com.nx.android.domain.ProfilesSource
 import com.nx.android.feature.environment.EnvironmentCheckUiState
 import com.nx.android.feature.environment.EnvironmentCheckViewModel
 import com.nx.android.feature.onboarding.OnboardingViewModel
@@ -236,7 +237,10 @@ fun GameProfilesDialog(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     ProfilesOptionsDialog(
         update = state.packageUpdate,
+        source = state.profilesSource,
+        onSource = viewModel::useProfilesSource,
         onOnline = { viewModel.updateProfiles { ok -> onUpdated(ok) } },
+        onRetryOtherSource = { viewModel.retryProfilesViaOtherSource { ok -> onUpdated(ok) } },
         onLocal = onLocalImport,
         onDismiss = onDismiss,
     )
@@ -245,7 +249,10 @@ fun GameProfilesDialog(
 @Composable
 private fun ProfilesOptionsDialog(
     update: ProfilesPackage.Update,
+    source: ProfilesSource,
+    onSource: (ProfilesSource) -> Unit,
     onOnline: () -> Unit,
+    onRetryOtherSource: () -> Unit,
     onLocal: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -264,6 +271,23 @@ private fun ProfilesOptionsDialog(
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(stringResource(R.string.profiles_title), style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold)
+                // The source: the official release, or the fork's own (which also carries the self-fixed
+                // profiles). Switching only changes where the next download comes from: the download itself
+                // still starts when the player taps the online update below, not on the switch.
+                Text(stringResource(R.string.profiles_source_hint), style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SourceOption(
+                        stringResource(R.string.profiles_source_official),
+                        selected = source == ProfilesSource.OFFICIAL,
+                        onClick = { onSource(ProfilesSource.OFFICIAL) },
+                    )
+                    SourceOption(
+                        stringResource(R.string.profiles_source_fork),
+                        selected = source == ProfilesSource.FORK,
+                        onClick = { onSource(ProfilesSource.FORK) },
+                    )
+                }
                 when (update) {
                     is ProfilesPackage.Update.Downloading -> {
                         Text(stringResource(R.string.profiles_downloading, (update.progress * 100).toInt()),
@@ -271,8 +295,13 @@ private fun ProfilesOptionsDialog(
                         LinearProgressIndicator(progress = { update.progress }, modifier = Modifier.fillMaxWidth(),
                             color = NxPalette.Cream)
                     }
-                    is ProfilesPackage.Update.Failed -> Text(stringResource(R.string.profiles_update_failed, update.reason),
-                        style = MaterialTheme.typography.bodySmall, color = NxPalette.Danger)
+                    is ProfilesPackage.Update.Failed -> {
+                        Text(stringResource(R.string.profiles_update_failed, update.reason),
+                            style = MaterialTheme.typography.bodySmall, color = NxPalette.Danger)
+                        // The other source may carry the package: one tap switches over and tries again
+                        QuietButton(stringResource(R.string.profiles_retry_other_source), onRetryOtherSource,
+                            enabled = !downloading)
+                    }
                     ProfilesPackage.Update.Idle -> Unit
                 }
                 ProfilesOption(
@@ -290,6 +319,26 @@ private fun ProfilesOptionsDialog(
                 QuietButton(stringResource(R.string.common_close), onDismiss)
             }
         }
+    }
+}
+
+/** One source to fetch the package from: the chosen one is shown, not offered again */
+@Composable
+private fun SourceOption(title: String, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
+            .border(1.dp,
+                if (selected) NxPalette.Cream else MaterialTheme.colorScheme.outlineVariant,
+                RoundedCornerShape(12.dp))
+            .background(
+                if (selected) NxPalette.Cream.copy(alpha = 0.12f)
+                else MaterialTheme.colorScheme.surface.copy(alpha = 0.06f))
+            .clickable(enabled = !selected, onClick = onClick).padding(12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(title, style = MaterialTheme.typography.bodyMedium,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+            color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

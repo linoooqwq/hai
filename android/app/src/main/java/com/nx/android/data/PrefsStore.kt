@@ -47,6 +47,8 @@ class PrefsStore @Inject constructor(@ApplicationContext ctx: Context) {
 
         /** 导出 APK 走的通道："adb"（无线调试 wire）或 "shizuku" */
         const val LIB_EXPORT_CHANNEL = "lib.export.channel"
+        /** 档案包的来源："official"（官方）或 "fork"（空 = 官方，选了就记住） */
+        const val PROFILES_SOURCE = "profiles.source"
         // the guided setup
         const val OB_STEP = "ob.step"
         const val OB_LATER = "ob.later"

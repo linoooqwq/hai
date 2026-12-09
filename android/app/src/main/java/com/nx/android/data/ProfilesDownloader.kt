@@ -1,6 +1,7 @@
 package com.nx.android.data
 
 import com.nx.android.domain.ProfilesPackage
+import com.nx.android.domain.UpdateVersion
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -23,9 +24,12 @@ object ProfilesDownloader {
     /** Why a download did not finish: the connection was cut before the server had sent everything */
     private const val CUT_SHORT = "the download was cut short"
 
-    /** The names of the packages a release carries (its assets page is a plain web page) */
-    fun packagesOf(releaseTag: String): List<String> {
-        val html = body(ProfilesPackage.assetsPage(releaseTag)) ?: return emptyList()
+    /** The names of the packages the official release carries (its assets page is a plain web page) */
+    fun packagesOf(releaseTag: String): List<String> = packagesOf(UpdateVersion.REPO_URL, releaseTag)
+
+    /** The names of the packages a release of the given repository carries */
+    fun packagesOf(repoUrl: String, releaseTag: String): List<String> {
+        val html = body(ProfilesPackage.assetsPage(repoUrl, releaseTag)) ?: return emptyList()
         return ProfilesPackage.packageNamesIn(html)
     }
 

@@ -420,6 +420,10 @@
     <string name="profiles_local_hint">Pick a package (zip) from the phone\'s storage</string>
     <string name="profiles_downloading">Downloading %1$d%%</string>
     <string name="profiles_update_failed">The download failed: %1$s</string>
+    <string name="profiles_source_official">Official release</string>
+    <string name="profiles_source_fork">Fork release</string>
+    <string name="profiles_source_hint">The official release carries official profiles; the fork release also carries self-fixed profiles.</string>
+    <string name="profiles_retry_other_source">Try the other source</string>
     <string name="profiles_pick">Choose the game profiles package (zip)</string>
     <string name="profiles_imported_toast">%1$d game profile(s) imported</string>
     <string name="profiles_import_failed">The profiles could not be imported: %1$s</string>
