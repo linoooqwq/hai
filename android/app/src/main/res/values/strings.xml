@@ -620,6 +620,15 @@
     <string name="lib_apk_channel_unpaired">Not paired: type the code into the notification</string>
     <string name="lib_apk_refresh">Refresh</string>
     <string name="lib_apk_channel_body">Install and data ride on Wireless debugging. Pair first: Settings › Developer options › Wireless debugging › Pair device with pairing code, and type the code into the notification.</string>
+    <string name="lib_apk_channel_shizuku_body">Install and data ride on Shizuku\'s shell (the same rights adb has). Shizuku\'s app must have its server running; the permission is one tap in Shizuku\'s own dialog.</string>
+    <string name="lib_apk_channel_shizuku_off">Shizuku is not running. Open the Shizuku app and start the server, then come back to refresh.</string>
+    <string name="lib_apk_channel_shizuku_unpaired">Not allowed yet: tap Authorize and allow it in Shizuku\'s dialog</string>
+    <string name="lib_apk_open_shizuku">Open Shizuku</string>
+    <string name="lib_apk_grant">Authorize</string>
+    <string name="lib_apk_use_shizuku">Use Shizuku</string>
+    <string name="lib_apk_use_wireless">Use Wireless debugging</string>
+    <string name="lib_apk_retry_via_shizuku">Retry on Shizuku</string>
+    <string name="lib_apk_retry_via_wireless">Retry on Wireless debugging</string>
     <string name="lib_apk_next">Next</string>
     <string name="lib_apk_field_version">Version</string>
     <string name="lib_apk_version_used">This version has been exported already. It installs fine over the old one; pick another if you want to tell them apart.</string>

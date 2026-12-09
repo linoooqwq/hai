@@ -95,6 +95,19 @@
              the game export pairs through it. -->
         <receiver android:name=".data.AdbPairingReceiver" android:exported="false" />
 
+        <!-- The Shizuku channel (data/ShizukuChannel.kt): the export's install and data move can ride
+             on the Shizuku server's shell (the same rights the app's own adb wire has) when the player
+             runs Shizuku. The manager delivers this process the server's binder by calling this
+             provider; the exported=true + system permission pair is the documented shape (only the
+             manager can call it). -->
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:multiprocess="false"
+            android:enabled="true"
+            android:exported="true"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+
         <!-- The export of a game as its own installable APK (ExportService.kt): the build, the install and
              the data's transfer are minutes of work that must not die when the app goes to the background. -->
         <service android:name=".ExportService" android:exported="false" />

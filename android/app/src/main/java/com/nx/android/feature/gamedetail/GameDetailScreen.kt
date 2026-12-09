@@ -101,15 +101,18 @@ import com.nx.android.appstate.ExportState
 import com.nx.android.appstate.LibraryState
 import com.nx.android.appstate.PortState
 import com.nx.android.domain.drivers.Driver
+import com.nx.android.data.AdbChannels
 import com.nx.android.data.AdbPairing
 import com.nx.android.data.GameIcon
 import com.nx.android.data.GameLog
 import com.nx.android.data.LogBundle
 import com.nx.android.data.SaveShare
+import com.nx.android.data.ShizukuChannel
 import com.nx.android.data.StorageVolumes
 import com.nx.android.domain.ApkMeta
 import com.nx.android.domain.ApkMetaStore
 import com.nx.android.domain.ChannelState
+import com.nx.android.domain.ExportChannel
 import com.nx.android.domain.GameApkExport
 import com.nx.android.domain.GameApkExportService
 import com.nx.android.domain.GameIdentity
@@ -353,8 +356,10 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
     var apkAuthor by remember { mutableStateOf("") }
     var apkEmail by remember { mutableStateOf("") }
     // 通道三态（就绪 / 无线调试没开 / 未配对）：说明框打开时查一次；从设置回来（ON_RESUME）与配对完成
-    // 都再查一次（null = 还在查）
+    // 都再查一次（null = 还在查）。查的是所选通道（无线调试或 Shizuku，见 apkUsing）。
     var apkChannel by remember { mutableStateOf<ChannelState?>(null) }
+    // 所选通道：弹框开着读一次 prefs；切换在「改用」按钮处落 prefs，探测回来顺带重读
+    var apkUsing by remember { mutableStateOf<ExportChannel?>(null) }
     var apkProbe by remember { mutableStateOf(0) }
     // 进度与结果在 exportState 那口里：活儿跑在前台 ExportService 里，App 退到后台也不死
     // 正在搬移/删除时：返回键不做事（别把进行中的动作打断，面板也别关）
@@ -377,6 +382,11 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    // 所选通道（读在后台：prefs 第一次读要进盘）
+    LaunchedEffect(apkPlan, apkStep, apkProbe) {
+        if (apkPlan == null || apkStep != 0) { apkUsing = null; return@LaunchedEffect }
+        apkUsing = withContext(Dispatchers.IO) { exportService.usingChannel() }
     }
     // 查通道（查在后台）；配对在跑的时候不打扰
     LaunchedEffect(apkPlan, apkStep, apkProbe, AdbPairing.state) {
@@ -661,11 +671,23 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
         AdbPairing.openDeveloperOptions(context)
     }
 
+    /**
+     * 通道切换（无线调试 / Shizuku）：选择落进 prefs（一次导出从头到尾走同一条），重查通道。
+     * 离开无线调试时把还在跑的配对收掉——Shizuku 用不上那条通知。
+     */
+    fun switchChannel(c: ExportChannel) {
+        if (exportService.usingChannel() == c) return
+        exportService.useChannel(c)
+        if (c == ExportChannel.SHIZUKU && AdbPairing.state !is AdbPairing.State.Idle) AdbPairing.cancel(context)
+        apkProbe++
+    }
+
     /** 数据再搬一次（重试）：三态各走各的——没开就去开、没配对就配、就绪直接交给前台服务 */
     fun moveAgain() {
         val r = exportState.result ?: return
         val ref = gameRef() ?: return
         scope.launch {
+            val using = withContext(Dispatchers.IO) { exportService.usingChannel() }
             when (withContext(Dispatchers.IO) { exportService.channel() }) {
                 ChannelState.READY -> try {
                     ExportService.startMove(context, ref, r.packageName)
@@ -678,10 +700,13 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                     }
                 }
                 ChannelState.OFF -> {
-                    actions.onToast(locale.str(R.string.lib_apk_channel_off))
-                    AdbPairing.openDeveloperOptions(context)
+                    actions.onToast(locale.str(if (using == ExportChannel.SHIZUKU) R.string.lib_apk_channel_shizuku_off
+                                               else R.string.lib_apk_channel_off))
+                    if (using == ExportChannel.SHIZUKU) ShizukuChannel.openManager(context)
+                    else AdbPairing.openDeveloperOptions(context)
                 }
-                ChannelState.UNPAIRED -> startPairing()
+                ChannelState.UNPAIRED ->
+                    if (using == ExportChannel.SHIZUKU) ShizukuChannel.requestPermission() else startPairing()
             }
         }
     }
@@ -1185,15 +1210,19 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
         }
     }
 
-    // 第一步：数据通道。三态：无线调试没开（去开）/ 未配对（通知收码）/ 就绪（下一步）。
-    // 配好不自动走——「下一步」亮起，点了才进第二步
+    // 第一步：数据通道。所选通道（无线调试 / Shizuku）的三态：没开（去开）/ 未配对未授权（收码或授权）/
+    // 就绪（下一步）。配好/授权不自动走——「下一步」亮起，点了才进第二步
     if (apkPlan != null && apkStep == 0) {
+        val shizuku = apkUsing == ExportChannel.SHIZUKU
+        // Shizuku 的「改用」按钮只在管理器装着时才有意义（服务与授权弹窗都是它的）
+        val shizukuThere = remember { ShizukuChannel.installed(context) }
         ExportCard(
             title = locale.str(R.string.lib_apk_channel_title),
             maxWidth = 320.dp,
             onClose = { closeApkDialogs() },
             content = {
-                Text(locale.str(R.string.lib_apk_channel_body),
+                Text(locale.str(if (shizuku) R.string.lib_apk_channel_shizuku_body
+                                else R.string.lib_apk_channel_body),
                      style = MaterialTheme.typography.bodySmall,
                      color = MaterialTheme.colorScheme.onSurfaceVariant)
                 // 状态行 + 手动「刷新」（点了就重查；配对在跑时刷新不起作用）
@@ -1212,9 +1241,11 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                         is AdbPairing.State.Failed -> Text(st.message,
                             style = MaterialTheme.typography.bodySmall, color = NxPalette.Danger)
                         else -> when (apkChannel) {
-                            ChannelState.OFF -> Text(locale.str(R.string.lib_apk_channel_off),
+                            ChannelState.OFF -> Text(locale.str(if (shizuku) R.string.lib_apk_channel_shizuku_off
+                                                                else R.string.lib_apk_channel_off),
                                 style = MaterialTheme.typography.bodySmall, color = NxPalette.Danger)
-                            ChannelState.UNPAIRED -> Text(locale.str(R.string.lib_apk_channel_unpaired),
+                            ChannelState.UNPAIRED -> Text(locale.str(if (shizuku) R.string.lib_apk_channel_shizuku_unpaired
+                                                                     else R.string.lib_apk_channel_unpaired),
                                 style = MaterialTheme.typography.bodySmall, color = NxPalette.Danger)
                             ChannelState.READY -> Text(locale.str(R.string.lib_apk_channel_ready),
                                 style = MaterialTheme.typography.bodySmall, color = NxPalette.Ready)
@@ -1225,6 +1256,12 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                     }
                     QuietButton(locale.str(R.string.lib_apk_refresh), onClick = { apkProbe++ })
                 }
+                // 通道切换：装着 Shizuku 才有另一条路；在用的不摆自己的按钮
+                if (apkUsing != null && (shizuku || shizukuThere)) {
+                    QuietButton(locale.str(if (shizuku) R.string.lib_apk_use_wireless
+                                           else R.string.lib_apk_use_shizuku),
+                        onClick = { switchChannel(if (shizuku) ExportChannel.ADB else ExportChannel.SHIZUKU) })
+                }
                 // 重新配对只弹收码通知（码输进通知里）：这里不再摆手输表单，只提醒通知权限
                 if (AdbPairing.state is AdbPairing.State.Waiting &&
                     !remember { AdbPairing.prepareNotifications(context) }) {
@@ -1234,15 +1271,27 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
             },
             buttons = {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    // 重新配对：弹收码通知，同时跳到无线调试页去拿码
-                    QuietButton(locale.str(R.string.lib_apk_repair), onClick = { startPairing() },
-                        enabled = AdbPairing.state !is AdbPairing.State.Working)
+                    // 重新配对：弹收码通知，同时跳到无线调试页去拿码（Shizuku 通道没有配对这回事）
+                    if (!shizuku) {
+                        QuietButton(locale.str(R.string.lib_apk_repair), onClick = { startPairing() },
+                            enabled = AdbPairing.state !is AdbPairing.State.Working)
+                    }
                     when (apkChannel) {
                         null -> CapsuleButton(locale.str(R.string.lib_apk_check_channel), onClick = {}, enabled = false)
-                        ChannelState.OFF -> CapsuleButton(locale.str(R.string.lib_apk_open_wireless),
-                            onClick = { AdbPairing.openDeveloperOptions(context) })
-                        ChannelState.UNPAIRED -> CapsuleButton(locale.str(R.string.lib_apk_pair_first),
-                            onClick = { startPairing() })
+                        ChannelState.OFF -> if (shizuku) {
+                            CapsuleButton(locale.str(R.string.lib_apk_open_shizuku),
+                                onClick = { ShizukuChannel.openManager(context) })
+                        } else {
+                            CapsuleButton(locale.str(R.string.lib_apk_open_wireless),
+                                onClick = { AdbPairing.openDeveloperOptions(context) })
+                        }
+                        ChannelState.UNPAIRED -> if (shizuku) {
+                            CapsuleButton(locale.str(R.string.lib_apk_grant),
+                                onClick = { ShizukuChannel.requestPermission() })
+                        } else {
+                            CapsuleButton(locale.str(R.string.lib_apk_pair_first),
+                                onClick = { startPairing() })
+                        }
                         else -> CapsuleButton(locale.str(R.string.lib_apk_next), onClick = { apkStep = 1 })
                     }
                 }
@@ -1305,6 +1354,17 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
 
     // 导出之后：装上了没有、数据到了没有（两件事各自能成，各自能败）
     exportState.result?.let { r ->
+        // 跨通道重试：另一条通道就绪时才摆这个按钮——没就绪就按原来的失败路走，不硬切
+        var retryChannel by remember { mutableStateOf<ExportChannel?>(null) }
+        LaunchedEffect(r) {
+            val using = withContext(Dispatchers.IO) { exportService.usingChannel() }
+            val other = if (using == ExportChannel.SHIZUKU) ExportChannel.ADB else ExportChannel.SHIZUKU
+            val ready = withContext(Dispatchers.IO) {
+                if (other == ExportChannel.SHIZUKU) ShizukuChannel.state(context) == ChannelState.READY
+                else AdbChannels.state(context) == ChannelState.READY
+            }
+            retryChannel = if (ready) other else null
+        }
         AlertDialog(
             onDismissRequest = { if (!exportState.running) exportState.clear() },
             title = { Text(locale.str(when {
@@ -1331,17 +1391,32 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                 }
             },
             confirmButton = {
-                when {
-                    r.ok -> TextButton(onClick = { exportState.clear() }) {
-                        Text(locale.str(R.string.common_ok))
-                    }
-                    r.failure == "move_failed" ->
-                        TextButton(onClick = { moveAgain() }, enabled = !exportState.running) {
-                            Text(locale.str(R.string.lib_apk_move_again))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    // 另一条通道就绪：切过去重跑刚才失败的那一步。安装失败重跑整个导出——装到一半的 APK
+                    // 是临时文件，失败后已被删，没有单独重装的入口；搬数据失败只重搬数据
+                    val retry = retryChannel
+                    if (!r.ok && (r.failure == "install_failed" || r.failure == "move_failed") && retry != null) {
+                        TextButton(onClick = {
+                            switchChannel(retry)
+                            if (r.failure == "move_failed") moveAgain()
+                            else { exportState.clear(); doExportApk() }
+                        }, enabled = !exportState.running) {
+                            Text(locale.str(if (retry == ExportChannel.SHIZUKU) R.string.lib_apk_retry_via_shizuku
+                                          else R.string.lib_apk_retry_via_wireless))
                         }
-                    else -> TextButton(onClick = { exportState.clear() }) {
-                        // 安装失败：没有「搬数据」可给（游戏没装上），关掉就好
-                        Text(locale.str(R.string.lib_apk_close))
+                    }
+                    when {
+                        r.ok -> TextButton(onClick = { exportState.clear() }) {
+                            Text(locale.str(R.string.common_ok))
+                        }
+                        r.failure == "move_failed" ->
+                            TextButton(onClick = { moveAgain() }, enabled = !exportState.running) {
+                                Text(locale.str(R.string.lib_apk_move_again))
+                            }
+                        else -> TextButton(onClick = { exportState.clear() }) {
+                            // 安装失败：没有「搬数据」可给（游戏没装上），关掉就好
+                            Text(locale.str(R.string.lib_apk_close))
+                        }
                     }
                 }
             },

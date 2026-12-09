@@ -7,6 +7,7 @@ import com.nx.android.appstate.ExportState
 import com.nx.android.data.saves.SaveIo
 import com.nx.android.domain.ApkMeta
 import com.nx.android.domain.ChannelState
+import com.nx.android.domain.ExportChannel
 import com.nx.android.domain.GameApkExport
 import com.nx.android.domain.GameApkExportService
 import com.nx.android.domain.GameRef
@@ -136,6 +137,8 @@ class GameDetailViewModelTest {
                             onProgress: (GameApkExport.Progress) -> Unit,
                             log: (String) -> Unit): GameApkExport.Result = GameApkExport.Result(false, "not_used")
         override fun channel(): ChannelState = ChannelState.OFF
+        override fun usingChannel(): ExportChannel = ExportChannel.ADB
+        override fun useChannel(channel: ExportChannel) {}
         override fun moveData(game: GameRef, packageName: String,
                               onProgress: (GameApkExport.Progress) -> Unit,
                               log: (String) -> Unit): Boolean = false

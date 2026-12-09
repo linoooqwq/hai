@@ -188,6 +188,12 @@ android {
         // platform's Conscrypt does not export: the app pairs with itself to switch off Android's
         // child-process limit (data/PhantomFix.kt)
         implementation("org.conscrypt:conscrypt-android:2.7.0")
+        // The Shizuku channel (data/ShizukuChannel.kt): a second shell channel beside the app's own
+        // adb wire — the export's install and data move can ride on it when the player runs Shizuku.
+        // provider declares ShizukuProvider (added in the manifest): the manager hands this process
+        // the server's binder through it.
+        implementation("dev.rikka.shizuku:api:13.1.5")
+        implementation("dev.rikka.shizuku:provider:13.1.5")
         testImplementation("junit:junit:4.13.2")
         testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
         // the porter's progress events and the data pack's manifest are JSON: the JVM tests parse them with
