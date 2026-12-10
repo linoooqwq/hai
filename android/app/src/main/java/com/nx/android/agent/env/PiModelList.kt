@@ -150,6 +150,15 @@ class PiModelList @Inject constructor(
             // allowlist entry is the only way to let a real screenshot through pi.
             // Real verification is a real screenshot in chat after the rebuild.
             "qwen3-vl-plus",
+            // Gemini 3.5 Flash (added 2026-12-09): natively multimodal; the
+            // 2026-12-08 generateContent probe passed on both gemini-3.5-flash
+            // and gemini-3.5-flash-lite (shared 1,500 req/day free tier, 1M
+            // context). The "-lite" variant matches via the "$it-" prefix rule.
+            // Without this entry pi strips screenshots with "(image omitted:
+            // model does not support images)" even though the App gate's 1x1
+            // probe passes — the GLM trap from 2026-12-01. Real verification is
+            // a real screenshot in chat after the rebuild.
+            "gemini-3.5-flash",
         )
 
         /** Whether this model id is a known natively-multimodal model, ignoring provider prefix and case. */
