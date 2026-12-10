@@ -71,7 +71,7 @@
     "overlay/nxnative/dm/host/probe.c": "865eed24c77ef247a1fb74006100447cec638ccdce560af5aca3f917ca760391",
     "overlay/nxnative/dm/tools/nro_collect.py": "54128f3e5975de872c9d443289908b4e0f740cae32d47357638087d4bd3eaf97",
     "overlay/nxnative/dm/tools/nx_extract/Program.cs": "6cff40521c1a3f7f630ee754ff4865c94a8cf21717fee50ca66987f5a41408c9",
-    "overlay/nxnative/dm/tools/patch_nso.py": "33401638222db68bf8934c17d0a282a83b5d54a7d41d85f87580f719892cbbfb",
+    "overlay/nxnative/dm/tools/patch_nso.py": "9cdfa2e874febae07c1418a2855098803e9c8855fa4229370663f4408dd792d8",
     "overlay/nxnative/dm/tools/sdk_patches.py": "ebbd272983a9ceab05145aad595b9191b5cf18da550933f5fa9d2d30431147f2",
     "overlay/nxnative/dm/host/dm.h": "df65c1cb610bea34195d49c9e1ab0ad097b6fff8fa6f4bfee262a737ea65809e"
   },
