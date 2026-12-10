@@ -43,6 +43,7 @@ FAR, FRONT = NEAR_PATCH_OFF > 0x7000000, 0x2000000
 # HI after the image for the high code; the middle gap (reached by neither) gets a far entry (ADRP + BR, see site_far). Modules below the limit are byte-identical.
 BIG_TEXT = FAR and segs[0][2] + FRONT > 0x8000000 - 0x10000
 TWO_AREA = FAR and (0x8000000 - 0x10000 - segs[0][2]) <= 0
+NO_X18 = TWO_AREA   # dual-area modules: x18 sites left as-is (no stubs); host restores x18 from gate frame
 if TWO_AREA:
     FRONT = 0x2000000   # the before-base gap for area LO; the BIG_TEXT formula would go negative here, so it is not used
 elif BIG_TEXT: FRONT = int(os.environ.get('DM_PATCH_FRONT', '0'), 0) or (0x8000000 - 0x10000 - segs[0][2]) & ~0xFFFF
@@ -442,7 +443,7 @@ def site_window(seg):
     ex_targets = []; words = []
     for k, x in enumerate(seg):
         w = struct.unpack('<I', x.bytes)[0]
-        if has18(x): w = subst(x, S)
+        if has18(x) and not NO_X18: w = subst(x, S)
         m = x.mnemonic
         if m in ('cbz', 'cbnz', 'tbz', 'tbnz') or m.startswith('b.'):
             tgt = x.operands[-1].imm
@@ -510,7 +511,7 @@ def site_retry_window(parts):
     for seg, ft in parts:
         for x in seg:
             w = struct.unpack('<I', x.bytes)[0]
-            if has18(x): w = subst(x, S)
+            if has18(x) and not NO_X18: w = subst(x, S)
             m, pc = x.mnemonic, here()
             if m in ('cbz', 'cbnz', 'tbz', 'tbnz') or m.startswith('b.'):
                 tgt = x.operands[-1].imm
@@ -593,7 +594,9 @@ for o in (o for s, e in CODE_RANGES for o in range(s, e, 4)):
     if w & 0xFFFFFFE0 == 0xD53B0020: kinds[o] = ('ctr', w & 31); continue
     # sub sp, sp, xN (extended register, LSL #0): sp may end up misaligned, which Horizon allows and Apple's kernel does not (site_sp_align); with x18 it is an x18 site (site_sp)
     if w & 0xFFE0FFFF == 0xCB2063FF and (w >> 16) & 31 != 18: kinds[o] = ('sp_align', (w >> 16) & 31); continue
-    if o in x18: kinds[o] = ('x18', None)
+    if o in x18:
+        if NO_X18: stat('x18_left')
+        else: kinds[o] = ('x18', None)
 
 # Take the instruction table per function, find the windows and jump tables
 import bisect
@@ -1540,6 +1543,7 @@ with open(P('fixups.tsv'), 'w') as f:
     f.write(f'# PATCH_OFF\t{PATCH_OFF:#x}\n# KEY_PAGE_OFF\t{KEY_PAGE_OFF:#x}\n# KEY_PAGE_SIZE\t0x4000\n# TEXT_END\t{TEXT_END:#x}\n# RO_OFF\t{RO_OFF:#x}\n# DATA_OFF\t{DATA_OFF:#x}\n')
     if FAR: f.write(f'# IMAGE_SIZE\t{IMAGE_SIZE:#x}\n# FILE_IMAGE_LEN\t{FILE_IMAGE_LEN:#x}\n')   # patch area before the base (negative PATCH_OFF): whole image size, length of the image part of the file
     if TWO_AREA: f.write(f'# PATCH_OFF2\t{PATCH_OFF2:#x}\n# PATCH_LO_LEN\t{len(patch):#x}\n# PATCH_FAR_OFF\t{PATCH_FAR_OFF:#x}\n# PATCH_HI_PLAIN_LEN\t{len(patch2):#x}\n')   # second patch area (after the image) and area LO's exact length, so the loader can split the file; the far area's base and the plain HI length are informational (the loader maps the whole HI remainder as one blob)
+    if NO_X18: f.write('# NO_X18\t1\n')
     for k in KEY_INDEX: f.write(f'# KEY_{k}_IDX\t{KEY_INDEX[k]}\n')
     if FS_STATE_OFF: f.write(f'# FPS_STATE_OFF\t{FS_STATE_OFF:#x}\n')   # frame step state page (FRAME_STEP): the loader writes the target fps there
     if RENDER_SCALE: f.write('# RENDER_SCALE\t1\n')   # a render-scale stub reads state +0x10 (the loader ignores the key; dm/games/settings.py offers the setting by it)
