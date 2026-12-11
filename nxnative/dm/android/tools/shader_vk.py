@@ -16,6 +16,8 @@ TOOLS = HERE.parent.parent / 'gfx/tools'
 sys.path[:0] = [str(TOOLS), str(HERE)]
 import dmsh_facts, dmsh_chain, dmsv, shader_products, spv_half, spv_precise, spv_texture_offsets   # noqa: E402  (DM_GAME picks the profile)
 from shader_stage import glslc_stage   # a code area's stage: the package reader's rule (headerless compute code included), in a module of its own
+from spv_builder import Module, instruction   # the tree's SPIR-V writer (spv_half/spv_precise/spv_texture_offsets use it too)
+from spv_module import opcode
 
 ap = argparse.ArgumentParser()
 ap.add_argument('pkg'); ap.add_argument('out')
@@ -386,6 +388,198 @@ def int_inputs(spv):
             else: other.add(loads[x])
     return {str(loc[v]): 'sint' if v in sint else 'uint' for v in uses if v not in other and v in loc}
 
+# One shader of one game: the colour-key stencil that the translation loses. Core Keeper (010070201D1BA000) draws its
+# avatars as a flat opaque plate over the whole sprite cell because its translated fragment module ebae3453e7d24b4e
+# writes the palette carry unconditionally and both arms of every texel's distance test are the same texel: nothing is
+# ever rejected, and with no OpKill anywhere out.a - the shader's only visibility mechanism - resolves to a^2 * 1
+# (case rounds 43-50). The sheet's own sample, the 234x156 colour-key atlas, still carries the authored mask, and this
+# module throws its .w away in a shuffle that keeps only rgb. Storing out.a * sheet.w instead reproduces the guest's
+# rejection without knowing which palette row matched: a texel the mask accepts (alpha 255) is unchanged, a rejected one
+# (alpha 0) goes transparent. Keyed on the shader's content hash, so every other shader of this game or another is
+# untouched. It substitutes for the translator defect (whose report is the case's F2), it does not repair it.
+PALETTE_KEY_ALPHA = {'ebae3453e7d24b4e'}
+
+def _palette_key_alpha(data):
+    """The pass: out.a = out.a * sheet.w before the fragment output's alpha store. Found by structure, not by id - the
+    OpStore into the alpha (component 3) of a float4 Output variable, through its OpAccessChain, and the float4 image
+    sample of that store's own basic block whose .w nothing else reads. A module that is not the shape the case recorded
+    raises instead of being guessed at (spv_palette_key_alpha then leaves it as the translator made it)"""
+    m = Module(data)
+    m.declarations.clear()    # no type and no constant is added: the two new instructions read ids that already exist
+    code, types, consts, op = m.code, m.types, m.constants, opcode
+    chains = {x[2]: x for x in code if op(x) in (65, 66)}          # OpAccessChain / OpInBoundsAccessChain, by result
+    variables = {x[2]: x for x in code if op(x) == 59}             # OpVariable, by result
+    found = []
+    for i, x in enumerate(code):
+        if op(x) != 62 or len(x) < 3: continue                     # OpStore
+        chain = chains.get(x[1])
+        if chain is None or len(chain) != 5: continue              # one index: the base and the component
+        pointer = types.get(chain[1])
+        if pointer is None or op(pointer) != 32: continue          # OpTypePointer
+        component = types.get(pointer[3])
+        if component is None or op(component) != 22 or component[2] != 32: continue   # a float32 component
+        var = variables.get(chain[3])
+        if var is None or var[3] != 3: continue                    # the Output storage class
+        var_type = types.get(var[1])
+        out = types.get(var_type[3]) if var_type is not None and op(var_type) == 32 else None
+        if out is None or op(out) != 23 or out[2] != pointer[3] or out[3] != 4: continue   # a float4 output
+        if consts.get(chain[4]) != 3: continue                     # the store of its alpha
+        found.append((i, pointer[3], x[2]))
+    if len(found) != 1: raise ValueError(f'one OpStore into the alpha of a float4 fragment output expected, {len(found)} found')
+    store, fp32, value = found[0]
+    defs = {x[2]: x for x in code if op(x) in (81, 133)}           # OpCompositeExtract, OpFMul: the id is the second word
+    mul = defs.get(value)
+    if mul is not None and op(mul) == 133:                         # this pass's own output already: nothing to add
+        extract = defs.get(mul[4])
+        if extract is not None and op(extract) == 81 and len(extract) == 5 and extract[4] == 3: return data
+    block = max(i for i in range(store + 1) if op(code[i]) == 248)  # OpLabel: the store's basic block
+    if any(op(x) in (249, 250, 251, 252, 253, 254, 255) for x in code[block + 1:store]):
+        raise ValueError("a block ends between the start of the alpha store's block and the store")
+    extracted = {x[3] for x in code if op(x) == 81 and len(x) == 5 and x[4] == 3}   # whose component 3 is read out
+    sheets = [i for i in range(block, store) if op(code[i]) in (87, 88, 89, 90, 95, 98)   # the image samples
+              and types.get(code[i][1]) is not None and op(types[code[i][1]]) == 23
+              and types[code[i][1]][2] == fp32 and types[code[i][1]][3] == 4 and code[i][2] not in extracted]
+    if len(sheets) != 1:
+        raise ValueError(f"one float4 image sample in the alpha store's block whose .w nothing else reads expected, {len(sheets)} found")
+    sheet = code[sheets[0]][2]
+    alpha, product = m.ident(), m.ident()                          # ids at the old bound: SPIR-V keeps it above every id
+    new = []
+    for i, x in enumerate(code):
+        if i != store: new.append(x); continue
+        new += [instruction(81, fp32, alpha, sheet, 3),            # the sheet sample's alpha
+                instruction(133, fp32, product, value, alpha),     # out.a * sheet.w
+                instruction(62, x[1], product, *x[3:])]            # OpStore(alpha, product), memory operands kept
+    words = list(m.header); words[3] = m.next_id
+    for x in new: words.extend(x)
+    out = struct.pack(f'<{len(words)}I', *words)
+    check = Module(out)                                            # what was written reads back as intended
+    if (len(check.code) != len(code) + 2 or check.header[3] != words[3]
+            or check.code[store] != instruction(81, fp32, alpha, sheet, 3)
+            or check.code[store + 1] != instruction(133, fp32, product, value, alpha)
+            or check.code[store + 2] != instruction(62, code[store][1], product, *code[store][3:])
+            or check.code[:store] != code[:store] or check.code[store + 3:] != code[store + 1:]):
+        raise ValueError('the patched module does not read back as the two inserted instructions and the new store')
+    print(f"palette-key alpha pass applied: out.a * sheet.w stored into the fragment output's alpha (was instruction {store})", flush=True)
+    return out
+
+def spv_palette_key_alpha(data):
+    """A module that is not the one the pass was written for stays as translated, with a [RED] line: the pass can only
+    add the sheet's own mask, and a shape it does not recognise is not guessed at (a shader missing from the bundle
+    would be a worse failure than the plate it fixes)"""
+    try: return _palette_key_alpha(data)
+    except ValueError as e:
+        print(f'[RED] the palette-key alpha pass was not applied, the shader is as translated: {e}', flush=True)
+        return data
+
+# The same shader's second loss: the guest writes each palette entry's value under `if (match)` - the row-1 texel of the
+# column whose row-0 texel equals the sheet's own colour - and the translation lowered that as an unconditional store
+# plus a flag nobody reads (60 of the module's 64 palette sites; the four that keep their branch are left alone). With no
+# predicate every site overwrites the carry, so the whole 64-column decode collapses to the last site's row-1 texel: one
+# flat colour per draw, which is what the creation preview shows instead of the skin, shirt and pants ramps it should
+# have (case round 52). This pass puts the missing predicate back as the select it should have been - `slot = match ?
+# row1.c : load(slot)` at each of the 240 stores - so no control flow is restructured and the tail, the sheet's own term
+# and out.a are untouched. Keyed on the shader's content hash like the alpha pass; it substitutes for the translator
+# defect (the case's F2), it does not repair it, and both key sets go away when F2 lands.
+PALETTE_KEY_SELECT = {'ebae3453e7d24b4e', '87317643c4a344fa'}
+
+def _palette_key_select(data):
+    """The pass: at each collapsed palette site the four value stores become OpSelect(match, row1.c, load(slot)). Found
+    by structure, not by id - the OpFOrdLessThan whose first operand is a GLSL.std.450 Sqrt (the palette distance test),
+    the ones among those whose bool feeds nothing but the int flag (collapsed; a bool that is also branched on kept its
+    predicate and is left alone), and the four OpLoad/OpCompositeExtract/OpStore triplets in the same block after the
+    flag's store. Anything other than 64 tests with 60 collapsed, or a site that is not that shape, raises instead of
+    being guessed at (spv_palette_key_select then leaves the module as the translator made it); a module this pass has
+    already rewritten comes back untouched"""
+    m = Module(data)
+    m.declarations.clear()    # no type and no constant is added: the new instructions reuse the site's own ids
+    code, types, op = m.code, m.types, opcode
+    endings = (248, 249, 250, 251, 252, 253, 254, 255)   # label, branch, branch-conditional, switch, kill, return, return-value, unreachable
+    def ids_of(x):            # the id operands of one instruction: SPIRV_LITERALS says where its literals sit
+        a = x[1:]
+        first, count = SPIRV_LITERALS.get(op(x), (len(a), 0))
+        return a[:first] + (() if count is None else a[first + count:])
+    def uses(ident, defined_at):
+        return [i for i, x in enumerate(code) if i != defined_at and ident in ids_of(x)]
+    def f32(ident):
+        t = types.get(ident)
+        return t is not None and op(t) == 22 and t[2] == 32
+    roots = {x[2] for x in code if op(x) == 12 and len(x) > 4 and x[4] == 31}          # OpExtInst: set, instruction = sqrt
+    tests = [(i, x[2]) for i, x in enumerate(code) if op(x) == 184 and len(x) == 5 and x[3] in roots]
+    gated, done, predicated = [], 0, 0
+    for i, match in tests:
+        used = uses(match, i)
+        selects = [j for j in used if op(code[j]) == 169]
+        if any(f32(code[j][1]) for j in selects): done += 1; continue           # this pass's own output already
+        if len(used) != 1 or len(selects) != 1: predicated += 1; continue       # stored and branched on: it kept its predicate
+        flag = selects[0]
+        at = next((j for j in range(flag + 1, len(code))
+                   if op(code[j]) == 62 and len(code[j]) > 2 and code[j][2] == code[flag][2]), None)
+        if at is None: raise ValueError(f'the collapsed palette site at instruction {i} does not store its match flag')
+        if any(op(x) in endings for x in code[i + 1:at]): raise ValueError(f'the collapsed palette site at instruction {i} spans blocks')
+        group = []
+        for t in range(at + 1, at + 13, 3):
+            if t + 2 >= len(code): raise ValueError(f'the collapsed palette site at instruction {i} runs past the module')
+            load, extract, store = code[t], code[t + 1], code[t + 2]
+            if not (op(load) == 61 and len(load) == 4 and op(extract) == 81 and len(extract) == 5
+                    and op(store) == 62 and len(store) > 2):
+                raise ValueError(f'the collapsed palette site at instruction {i} is not followed by four load/extract/store triplets (instruction {t})')
+            lt = types.get(load[1])
+            if (extract[3] != load[2] or store[2] != extract[2] or not f32(extract[1]) or lt is None
+                    or not ((op(lt) == 23 and lt[2] == extract[1]) or (op(lt) == 22 and load[1] == extract[1]))):
+                raise ValueError(f'the triplet at instruction {t} does not take one float32 channel of the row-1 texel and store it in the site\'s own slot')
+            if uses(extract[2], t + 1) != [t + 2]:
+                raise ValueError(f'the row-1 extract at instruction {t + 1} is read by something besides its own store')
+            group.append((t + 2, extract, store, load, match))
+        if sorted(x[1][4] for x in group) != [0, 1, 2, 3] or len({x[3][3] for x in group}) != 1:
+            raise ValueError(f'the collapsed palette site at instruction {i} does not store the four channels of one row-1 texel')
+        if any(op(x) in endings for x in code[i + 1:group[-1][0] + 1]):
+            raise ValueError(f'the collapsed palette site at instruction {i} is not one block')
+        gated += group
+    if not gated and done and done == len(tests) - predicated:
+        print('palette-key select pass: already applied, the module is unchanged', flush=True)
+        return data
+    if done or not tests: raise ValueError(f'{done} palette sites carry the select and {len(gated) // 4} do not')
+    if len(tests) != 64 or len(gated) != 240 or predicated != 4:
+        raise ValueError(f'64 palette distance tests, 60 of them collapsed (240 stores), 4 predicated expected; '
+                         f'{len(tests)} tests, {len(gated) // 4} collapsed and {predicated} predicated found')
+    slots = {x[0]: x[1:] for x in gated}
+    new, placed = [], []
+    for i, x in enumerate(code):
+        if i not in slots: new.append(x); continue
+        extract, store, load, match = slots[i]
+        t = extract[1]                                          # the float32 type of the row-1 texel's channel
+        a, b = m.ident(), m.ident()                             # ids at the old bound: SPIR-V keeps it above every id
+        placed.append(len(new))
+        new += [instruction(61, t, a, store[1]),                # %a = OpLoad(float, slot): the slot the store writes
+                instruction(169, t, b, match, extract[2], a),   # %b = OpSelect(float, match, row1.c, %a)
+                instruction(62, store[1], b, *store[3:])]       # OpStore(slot, %b), the memory operands kept
+    if m.next_id != m.header[3] + 2 * len(gated):
+        raise ValueError(f'the pass took {m.next_id - m.header[3]} ids, {2 * len(gated)} expected')
+    words = list(m.header); words[3] = m.next_id
+    for x in new: words.extend(x)
+    out = struct.pack(f'<{len(words)}I', *words)
+    check = Module(out)                                         # what was written reads back as intended
+    if len(check.code) != len(code) + 2 * len(gated) or check.header[3] != m.next_id or check.code != new:
+        raise ValueError('the patched module does not read back as the inserted loads and selects')
+    kept, at, gap = [], 0, set(placed)
+    while at < len(new):                                        # and the pass removed again is the input
+        if at in gap:
+            kept.append(instruction(62, new[at + 2][1], new[at + 1][4], *new[at + 2][3:])); at += 3; continue
+        kept.append(new[at]); at += 1
+    if kept != code: raise ValueError('removing the pass from the patched module does not give the module back')
+    print(f'palette-key select pass applied: {len(gated)} collapsed palette stores now write row1[matched column] under '
+          f'the site\'s own match flag (+{2 * len(gated)} instructions, bound {m.header[3]} -> {m.next_id})', flush=True)
+    return out
+
+def spv_palette_key_select(data):
+    """A module that is not the one the pass was written for stays as translated, with a [RED] line: the pass can only
+    restore a predicate the translation dropped, and a shape it does not recognise is not guessed at (a shader missing
+    from the bundle would be a worse failure than the colour it fixes)"""
+    try: return _palette_key_select(data)
+    except ValueError as e:
+        print(f'[RED] the palette-key select pass was not applied, the shader is as translated: {e}', flush=True)
+        return data
+
 def main():
     handle_remaps = {}
     table = GAME.table('android_shader_handles.tsv')
@@ -494,6 +688,8 @@ def main():
             shader_products.validate_bindings(binds, res)
             if k in handle_remaps:
                 spv = remap_handles(spv, *handle_remaps[k])
+            if k.lower() in PALETTE_KEY_ALPHA: spv = spv_palette_key_alpha(spv)
+            if k.lower() in PALETTE_KEY_SELECT: spv = spv_palette_key_select(spv)
             st = stages[k]
             cl = [classify(st, b, res) for b in binds]
             for e in cl: kinds_all[e['kind']] += 1
