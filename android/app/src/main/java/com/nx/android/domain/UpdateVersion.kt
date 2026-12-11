@@ -56,20 +56,24 @@ data class ForkVersion(
 
 object UpdateVersion {
 
-    /** The fork's own page on GitHub: the source, the issues and the releases all live there */
+    /** The upstream project's page on GitHub: the source and the issues live there */
     const val REPO_URL = "https://github.com/zFitness/nx2androidX"
 
-    /** The fork of this app on GitHub: its releases carry the profiles package with the self-fixed profiles */
+    /**
+     * This fork on GitHub: its releases are the app's own updates, and they carry the profiles package
+     * with the self-fixed profiles. The update check reads this repository, not the upstream one: a
+     * rebuild here carries the next alpha number, so the newest tag is newer than the app running.
+     */
     const val FORK_REPO_URL = "https://github.com/linoooqwq/hai"
 
-    /** The release page of the fork: it redirects to the newest release's tag */
-    const val RELEASES_LATEST_URL = "$REPO_URL/releases/latest"
+    /** The release page of this fork: it redirects to the newest release's tag */
+    const val RELEASES_LATEST_URL = "$FORK_REPO_URL/releases/latest"
 
     /**
-     * The feed of the fork's releases (Atom): a plain page, no API and no rate limit. Every entry carries a
+     * The feed of this fork's releases (Atom): a plain page, no API and no rate limit. Every entry carries a
      * release's tag and its own notes (the release's text, already rendered into HTML).
      */
-    const val RELEASES_FEED_URL = "$REPO_URL/releases.atom"
+    const val RELEASES_FEED_URL = "$FORK_REPO_URL/releases.atom"
 
     /** The fork's own shape: the base with a stage on it (v0.3.0-alpha02), or the base alone (v0.3.0) */
     private val TAG = Regex("^v?(\\d+)\\.(\\d+)\\.(\\d+)(?:-([a-z]+)(\\d+))?$", RegexOption.IGNORE_CASE)

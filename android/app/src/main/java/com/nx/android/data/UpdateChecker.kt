@@ -28,7 +28,7 @@ object UpdateChecker {
      * The tag of the newest release. A failure is a failure: no release yet, no network, or the page
      * answered something else - the caller stays quiet about it.
      */
-    suspend fun latestTag(repoUrl: String = UpdateVersion.REPO_URL): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun latestTag(repoUrl: String = UpdateVersion.FORK_REPO_URL): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val latestUrl = "$repoUrl/releases/latest"
             val finalUrl = head(latestUrl)
