@@ -1,0 +1,17 @@
+# Hermitage: Strange Case Files on Android (keys in docs/ARCHITECTURE.md "Game profiles on Android")
+# Unity 2019.4 IL2CPP with CRIWARE and FMOD on SDK 11, 1.0.0 (v0). The profile started as the survey's provisional one
+# (dm/games/profile_guess.py), checked by hand against the survey at bring-up: modules and build IDs match; the memory
+# values are still the survey's (no heap check ran on Android).
+# Bring-up was a black screen at a healthy 60 fps: the scene draw's index buffer sat in a lazy zero-copy pool whose
+# buffer-making was deferred for a second, pool_find returned NULL inside that window and the draw was skipped, so
+# nothing rasterized. gfx_vk_core.c pool_find now waits out the deferral when a draw needs the buffer. The game also
+# needs Mesa's Turnip driver (the vulkan_driver row packs it; a hand-written DM_VK_DRIVER env line is lost on re-port).
+# Language is en-US; no mod needed.
+# Tested on the Lenovo Y700 (2026-12-11): a 600 s run, 30,600 presents, no crash, adaptive 60 fps (frame work
+# p50 10.8 ms). One [RED] stays: the surface offers no format 0 for the window texture.
+status	playable
+tested	v0 Lenovo Legion Y700 TB320FC (Snapdragon 8+ Gen 1, Adreno 730, Android 15)
+vulkan_driver	turnip
+graphics	nvn
+package	org.nx2a.t01008d10115c2000
+orientation	landscape

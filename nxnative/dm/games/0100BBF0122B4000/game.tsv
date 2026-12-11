@@ -1,0 +1,38 @@
+# Sally Face (Unity 2021.3 IL2CPP, FMOD), SDK 18, update 1.5.50 (v458752).
+# The profile started as the survey's provisional one (dm/games/profile_guess.py), checked by hand against the survey at
+# bring-up: the modules and build IDs below match it, app_pool is measured from the device log, and the game plays on
+# the phone (android.tsv).
+
+# ---- Identity ----
+title_id	0100BBF0122B4000
+program_id	0100BBF0122B4000
+
+# ---- App ----
+name	Sally Face
+ipa	SallyFace.ipa
+app_category	public.app-category.games
+
+# ---- Versions ----
+build	v458752	1.5.50	main=278166cdb2c14ff551693dcf08bf6162	subsdk0=70c0cf24c06e016d041fbf25a9aaba96	sdk=f9ed9d26b4ad414362affee1658db28a
+package	v458752
+shader_versions	v458752
+
+# ---- Files ----
+# every module main imports from
+modules	main subsdk0 sdk
+romfs_marker	Data/resources.assets.resS
+zip_store	.dat:.png:.resource:.ress:.metallib
+
+# ---- Memory ----
+# the NPDM declares 16 MB of system resource (virtual address memory) and main sets a heap: a 5 GB block with a large alias region; the heap check sizes the heap region from the heap the game asks for
+mem_reserve	0x140000000
+mem_alias	0x118000000
+mem_stack	0x10000000
+app_pool	0x40000000
+# the NPDM declares 16 MB of system resource
+sys_resource	0x1000000
+
+# ---- Shader split ----
+shader_groups	/Data/=data
+shader_note	Sally Face shaders
+# heap check: 2026-12-04, from the device log (heap_signals): app_pool 0x40000000, StandardAllocator's 3.14 GB region left Unity no room
