@@ -240,6 +240,23 @@ SHADER_2019_4 = (SHADER_2018_3.replace('vector<data:UInt16> m_KeywordIndices;', 
                  .replace('vector<data:unsigned int> offsets; vector<data:unsigned int> compressedLengths; vector<data:unsigned int> decompressedLengths;',
                           'vector<data:vector<data:unsigned int>> offsets; vector<data:vector<data:unsigned int>> compressedLengths; vector<data:vector<data:unsigned int>> decompressedLengths;'))
 assert SHADER_2019_4.count('m_LocalKeywordIndices') == SHADER_2019_4.count('progRayTracing') == 1 and SHADER_2019_4.count('vector<data:vector<data:unsigned int>>') == 3
+# The Unity 2021.3 Shader (Dynablaster, 2021.3.25f1: no bundles, every serialized file stripped; Sally Face, 2021.3.43f1: the same hash, the same shape) is upstream
+# seedds/nxnative's SHADER_2021_3 (issue #1147): the 2021.2 layout with the player subprograms of 2022.3 in each program and the shader's stageCounts, the keyword
+# state mask staying in the pass. Upstream writes it as SHADER_2021_2 + two replaces; this fork carries no SHADER_2021_2, so the text below is that derivation
+# resolved -- byte for byte what upstream's own two replaces produce against the same _SHADER_COMMON (checked against seedds/nxnative main). Matches AssetRipper's
+# 2021.3.25f1 release tree node for node (2,304 nodes, alignment flags included), and all 29 of Sally Face's shader objects read to their exact ends.
+SHADER_2021_3 = _SHADER_COMMON + '''SerializedSubProgram: unsigned int m_BlobIndex; ParserBindChannels m_Channels; vector<data:UInt16> m_KeywordIndices; SInt8 m_ShaderHardwareTier; SInt8! m_GpuProgramType; SerializedProgramParameters m_Parameters; SInt64 m_ShaderRequirements
+SerializedPlayerSubProgram: unsigned int m_BlobIndex; vector<data:UInt16> m_KeywordIndices; SInt64 m_ShaderRequirements; SInt8! m_GpuProgramType
+SerializedProgram: vector<data:SerializedSubProgram> m_SubPrograms; vector<data:vector<data:SerializedPlayerSubProgram>> m_PlayerSubPrograms; vector<data:vector<data:unsigned int>> m_ParameterBlobIndices; SerializedProgramParameters m_CommonParameters
+SerializedPass: vector<data:Hash128> m_EditorDataHash; vector<data:UInt8> m_Platforms; map<data:pair(string,int)>~ m_NameIndices; int m_Type; SerializedShaderState m_State; unsigned int m_ProgramMask; SerializedProgram progVertex; SerializedProgram progFragment; SerializedProgram progGeometry; SerializedProgram progHull; SerializedProgram progDomain; SerializedProgram progRayTracing; bool m_HasInstancingVariant; bool! m_HasProceduralInstancingVariant; string m_UseName; string m_Name; string m_TextureName; SerializedTagMap m_Tags; vector<data:UInt16> m_SerializedKeywordStateMask
+SerializedSubShader: vector<data:SerializedPass> m_Passes; SerializedTagMap m_Tags; int m_LOD
+SerializedShaderDependency: string from; string to
+SerializedCustomEditorForRenderPipeline: string customEditorName; string renderPipelineType
+SerializedShader: SerializedProperties m_PropInfo; vector<data:SerializedSubShader> m_SubShaders; vector<data:string> m_KeywordNames; vector<data:UInt8> m_KeywordFlags; string m_Name; string m_CustomEditorName; string m_FallbackName; vector<data:SerializedShaderDependency> m_Dependencies; vector<data:SerializedCustomEditorForRenderPipeline> m_CustomEditorForRenderPipelines; bool! m_DisableNoSubshadersMessage
+PPtr<Shader>: int m_FileID; SInt64 m_PathID
+PPtr<Texture>: int m_FileID; SInt64 m_PathID
+Shader: string m_Name; SerializedShader m_ParsedForm; vector<data:unsigned int> platforms; vector<data:vector<data:unsigned int>> offsets; vector<data:vector<data:unsigned int>> compressedLengths; vector<data:vector<data:unsigned int>> decompressedLengths; vector<data:UInt8> compressedBlob; vector<data:unsigned int> stageCounts; vector<data:PPtr<Shader>> m_Dependencies; map<data:pair(string,PPtr<Texture>)>~ m_NonModifiableTextures; bool! m_ShaderIsBaked
+'''
 # The Unity 2022.3 ComputeShader (Monster Train 2, Unity 2022.3.54f1: 12 in Data/sharedassets2.assets, which carries no type trees, and no bundle has one), from Unity 2022.3.54f1's type tree
 # as AssetRipper's TypeTreeDumps records it (StructsDump/release/2022.3.54f1.dump). Each kernel variant's code is a program code of one stage, compute (the layout of a Shader's subprogram code)
 COMPUTE_2022_3 = '''ComputeShaderResource: string name; string generatedName; int bindPoint; int samplerBindPoint; int texDimension
@@ -269,16 +286,23 @@ ComputeShader: string m_Name; vector<data:ComputeShaderVariant> variants
 COMPUTE_2020_3 = (COMPUTE_2022_3.replace('; SInt64 requirements', '')
                   .replace('vector<data:ComputeShaderKernel> uniqueVariants; vector<data:pair(string,unsigned int)> variantIndices', 'map<data:pair(string,ComputeShaderKernel)>~ variantMap')
                   .replace('; vector<data:string> dynamicKeywords', ''))
+# The Unity 2021.3 ComputeShader (upstream seedds/nxnative, issue #1147; AssetRipper's StructsDump/release/2021.3.18f1.dump, all 144 nodes and alignment flags) is
+# 2022.3's with keyword variants in a map and threadGroupSize a staticvector. Upstream's own three replaces, verbatim
+COMPUTE_2021_3 = (COMPUTE_2022_3.replace('vector<data:ComputeShaderKernel> uniqueVariants; vector<data:pair(string,unsigned int)> variantIndices', 'map<data:pair(string,ComputeShaderKernel)>~ variantMap')
+                  .replace('; vector<data:string> dynamicKeywords', '')
+                  .replace('vector<data:unsigned int>~ threadGroupSize', 'staticvector<data:unsigned int>~ threadGroupSize'))
 CLASS_COMPUTE_SHADER = 72
 KNOWN_TREES = {(CLASS_SHADER, bytes.fromhex('ea424a5fc1e48db62144df956f9e1005')): ('Shader', SHADER_2022_3),
                (CLASS_SHADER, bytes.fromhex('2ec7223dce3af4232b14ae1441bd7999')): ('Shader', SHADER_6000_0),
                (CLASS_SHADER, bytes.fromhex('a30e3dcf6c6d25153d6f64e5e41caf4e')): ('Shader', SHADER_2020_3),
                (CLASS_SHADER, bytes.fromhex('8db760073e1392061e4a36995f0735af')): ('Shader', SHADER_2018_3),
                (CLASS_SHADER, bytes.fromhex('ed2a06ce7fb8203f6efb5ab5e0ce20d5')): ('Shader', SHADER_2019_4),
+               (CLASS_SHADER, bytes.fromhex('f0c184272a05e54447e36366ec4876a6')): ('Shader', SHADER_2021_3),
                (CLASS_COMPUTE_SHADER, bytes.fromhex('1a95529ac2eb1a97cd9d2a4356bd722f')): ('ComputeShader', COMPUTE_2019_4),
                (CLASS_COMPUTE_SHADER, bytes.fromhex('d0171b849bb064b2424893e7d4809be5')): ('ComputeShader', COMPUTE_2020_3),
                (CLASS_COMPUTE_SHADER, bytes.fromhex('bfdf63ab0ce84d5a2c765ee560d90fe7')): ('ComputeShader', COMPUTE_2022_3),
-               (CLASS_COMPUTE_SHADER, bytes.fromhex('43a0948a3f403068c0b31bff90ba0c9a')): ('ComputeShader', COMPUTE_6000_3)}
+               (CLASS_COMPUTE_SHADER, bytes.fromhex('43a0948a3f403068c0b31bff90ba0c9a')): ('ComputeShader', COMPUTE_6000_3),
+               (CLASS_COMPUTE_SHADER, bytes.fromhex('abd9135b8ce83d043fef4e9ec7f53366')): ('ComputeShader', COMPUTE_2021_3)}
 
 def _split_top(s, sep):   # s split at sep outside <> and ()
     out, depth, cur = [], 0, ''
@@ -304,7 +328,7 @@ def tree_from_layout(root, layout):
             a = Node('Array', 'Array', -1, arr_align); a.kids = [Node('int', 'size', 4, 0), el]; return a
         if t == 'string':
             n = Node('string', name, -1, flags); n.kids = [array(Node('char', 'data', 1, 0))]
-        elif t.startswith(('vector<', 'map<')):
+        elif t.startswith(('vector<', 'map<', 'staticvector<')):   # staticvector is a vector in serialization, its element array carries the alignment flag
             kind, inner = t[:-1].split('<', 1); el_name, el_type = inner.split(':', 1)
             n = Node(kind, name, -1, flags); n.kids = [array(node(el_type, el_name))]
         elif t.startswith('pair('):

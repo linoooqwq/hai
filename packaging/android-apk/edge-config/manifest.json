@@ -50,7 +50,7 @@
     "overlay/nxnative/dm/gfx/nvn/nvn_mtl.m": "7953cb398fadd22a7fd23637a0fd8c65514e021ab01a4e2a66e949b4b19c6b0d",
     "overlay/nxnative/dm/gfx/tools/shader_split.py": "46512fa8c484b3550d4d51085348e69d892f159d5392325ad589e893116d2897",
     "overlay/nxnative/dm/gfx/tools/uepak.py": "a7b44afa3db9270ab61ad6003f3d7e5b322755fc9f4b16ce952a223ef85f8d46",
-    "overlay/nxnative/dm/gfx/tools/unityfs.py": "4308576ba231f40fa60524cba80e72433066af9ae42e5722d1019799ec296f1b",
+    "overlay/nxnative/dm/gfx/tools/unityfs.py": "a3831ae4d5fcb42970dccae0a451904ecd28c0cc78a513847cb1e31f2ef8d83d",
     "overlay/nxnative/dm/gfx/tools/vk_shaders.py": "b0d080801a85b12e6ce380e311e85b786305d6163fa046b2648bb492cabf5e19",
     "overlay/nxnative/dm/host/crash.c": "b9282f0af375fa34410231543d046016adfacf92ad71d598aaf3267b28c1c599",
     "overlay/nxnative/dm/host/hle.h": "40d4b8dbaf035e4d503f9dd8c1432de0a322a523419af670b3a6e773b7dd7a8a",
