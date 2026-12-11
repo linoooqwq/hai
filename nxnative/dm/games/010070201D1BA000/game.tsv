@@ -1,0 +1,36 @@
+# Core Keeper (Unity IL2CPP, FMOD), SDK 20, update 1.3.1.0 (v1; base 1.0.0.0).
+# The profile started as the survey's provisional one (dm/games/profile_guess.py), checked by hand against the survey at
+# bring-up: the modules, build IDs and memory values below all match it, and the game plays on the phone (android.tsv).
+
+# ---- Identity ----
+title_id	010070201D1BA000
+program_id	010070201D1BA000
+
+# ---- App ----
+name	Core Keeper
+ipa	CoreKeeper.ipa
+app_category	public.app-category.games
+
+# ---- Versions ----
+build	v1	1.3.1.0	main=f68eccce36dbfff8a3e8aad919b15793	subsdk0=a870a783a09f57256d3630b73485398e	sdk=c668ae02ea221e429677aa61d3dab7c6
+package	v1
+shader_versions	v1
+
+# ---- Files ----
+# every module main imports from
+modules	main subsdk0 sdk
+romfs_marker	Data/StreamingAssets/aa/Switch/sfx_assets_all.bundle
+zip_store	.assets:.bundle:.dat:.gzip:.nro:.png:.resource:.ress:.metallib
+
+# ---- Memory ----
+# the NPDM declares 16 MB of system resource (virtual address memory) and main never sets a heap: a 5 GB block with a 4.375 GB alias region, where the game maps its memory itself
+mem_reserve	0x140000000
+mem_alias	0x118000000
+mem_stack	0x10000000
+app_pool	0xCD500000
+# the NPDM declares 16 MB of system resource
+sys_resource	0x1000000
+
+# ---- Shader split ----
+shader_groups	/Data/=data /.nrr/=nrr /Plugins/=plugins
+shader_note	Core Keeper shaders

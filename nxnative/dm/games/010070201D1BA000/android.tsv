@@ -1,0 +1,15 @@
+graphics	nvn
+# Core Keeper on Android (keys in docs/ARCHITECTURE.md "Game profiles on Android")
+# Unity IL2CPP with FMOD on SDK 20, update 1.3.1.0 (v1; base 1.0.0.0). The profile started as the survey's provisional one
+# (dm/games/profile_guess.py), checked by hand against the survey at bring-up: modules, build IDs and memory values all match.
+# Bring-up needed three core fixes, all outside this profile: NO_X18 for the dual-area main (x18 left as-is, edge
+# patch_nso.py), a neutral grey JPEG from LoadProfileImage instead of RES_FAIL (hle_account.c), and accepting friends
+# UserPresence::Initialize (hle_friends.c). The character sprites also need the palette-key shader pass in shader_vk.py
+# (F1/F3 for the creation preview, M5c for the in-world doll); without it the character is a black silhouette in the
+# preview and one body part per facing in the world.
+# Tested on the Lenovo Y700 (2026-12-10/11): title reached and played by hand, a 308.9 s run with no crash (frame p50
+# 33.4 ms), 58,000 audio callbacks with no underruns; character creation and the in-world character complete in both facings.
+status	playable
+tested	v1 Lenovo Legion Y700 TB320FC (Snapdragon 8+ Gen 1, Adreno 730, Android 15)
+package	org.nx2a.t010070201d1ba000
+orientation	landscape

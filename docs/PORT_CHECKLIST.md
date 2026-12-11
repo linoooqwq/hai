@@ -13,7 +13,7 @@ with — the game is not missing on Android.
 
 These have an official Android release too, and are ported here anyway: Unpacking.
 
-**81 / 195 ported**
+**82 / 196 ported**
 
 This file is generated: `python3 docs/gen_tables.py` reads the profiles and writes it. The facts
 in a row are the profile's own — the name and the version from `game.tsv`, the status, the note
@@ -54,6 +54,7 @@ the author of the commit that introduced them.
 - [ ] Catherine: Full Body · `0100BF00112C0000` · 1.0.1a
 - [x] Celeste · `01002B30028F6000` · playable · update 1.4.1.1 · 60 fps · ported by @shirai91
 - [ ] Chained Echoes · `0100C510166F0000` · 1.1.1
+- [x] Core Keeper · `010070201D1BA000` · playable · v1 Lenovo Legion Y700 TB320FC (Snapdragon 8+ Gen 1, Adreno 730, Android 15)
 - [ ] Cult of the Lamb · `01002E7016C46000` · 1.5.28
 - [ ] Cuphead · `0100A5C00D162000` · 1.3.7
 - [x] Dark Souls: Remastered · `01004AB00A260000` · playable · update 1.0.3 · 30 fps · ported by @shirai91
