@@ -14,7 +14,7 @@
     "overlay/nxnative/dm/android/compat/include/darwin_compat.h": "80ec6ab3ff0dd663e6d29d3521a016c127f088b4377bd98a7e7de3ab4942012b",
     "overlay/nxnative/dm/android/gfx_null.c": "143b4b2894561622544999746b63b99bfa5a965ee48fcf927b6dcb0ceefe6382",
     "overlay/nxnative/dm/android/gfx_vk.h": "fff8b73e9abfe4bc53e588277077397368a9b37dd93f08b802dca2076ae041f3",
-    "overlay/nxnative/dm/android/gfx_vk_core.c": "5d2714078b00296776eea0f2a523b7f290cd1edc94af31cdef510d2aee7b9959",
+    "overlay/nxnative/dm/android/gfx_vk_core.c": "d24a544ff04371c7d9ba27b92d0999a42493160f6588c0342a257bb4e3c4c967",
     "overlay/nxnative/dm/android/gfx_vk_dq.c": "64db9263ef37302889deded22f052bfea45f67599ea50b61ee66e832dfe59a11",
     "overlay/nxnative/dm/android/gfx_vk_exec.c": "23ae642f9076aede2103048af5c03df4110595db296722431d7f940f993e6a96",
     "overlay/nxnative/dm/android/gfx_vk_exec_copies.inc": "6ec5ca5c620c4ffcf99566de268ab3b541e48f927abdd4208ed210b088df583b",
