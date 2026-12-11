@@ -23,6 +23,8 @@ ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT / 'nxnative/dm/android/tools'
 sys.path.insert(0, str(TOOLS))
 import dmsv
+from spv_builder import Module, instruction
+from spv_module import opcode
 
 
 def reflection(key='0000000000000001', stage='cs'):
@@ -92,9 +94,12 @@ class ExportChecks(unittest.TestCase):
                    int_inputs=lambda _: {'0': 'uint'},
                    spirv_bindings=lambda _: (self.bindings, [1, 1, 1], {1: [0, 0, 0], 3: [0, 0, 0]}),
                    refl_bin=lambda cl,c1,hdr: struct.pack('<5I', 0, 0, *hdr),
-                   classify=lambda *args: None)
+                   classify=lambda *args: None, Module=Module, instruction=instruction, opcode=opcode)
         source = TOOLS / 'shader_vk.py'; tree = ast.parse(source.read_text())
-        nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'main']
+        # main() also calls the palette-key pass; its sets and functions join the harness namespace
+        palette = [n for n in tree.body if (isinstance(n, ast.FunctionDef) and 'palette_key' in n.name)
+                   or (isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id.startswith('PALETTE_KEY') for t in n.targets))]
+        nodes = palette + [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'main']
         exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), 'exec'), env)
         with mock.patch.dict(os.environ, {'WORK': str(self.root)}), mock.patch.object(subprocess, 'run', side_effect=self.translate), contextlib.redirect_stdout(self.log):
             env['main']()
