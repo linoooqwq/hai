@@ -249,7 +249,13 @@
 - **时延标准重定（取代 §9 的 echo 路径数值）：** 76/1152 字节逐字节回显、退出 0、greeting/text 帧容忍——硬线，不变，已通过。握手 <500 ms、RTT <100 ms 改为**中继路径**标准：待 `ws_client.c` 接进 `lan_worker` 后，在家里 Wi-Fi 下对 Altare 中继实测；总方案的终局线仍是“完整打一局 10 分钟不断、延迟 <200 ms”。公开 echo 路径的本次数字（握手 ~800–1050 ms、RTT ~400–650 ms）只作环境基线记录，不作通过/不通过的判据。
 - 下一步：由主智能体自己写 `ws_client.c`（重活，不派 Codex）。
 
-### 16.5 自检清单（Self-verification checklist）
+### 16.5 ws_client.c 第一版（2026-12-13）
+
+- 写好了（commit `c9ed103c`）：`nxnative/dm/host/ws_client.{h,c}`（约 890 行）+ `devtools/ws_client_test.{c,sh}`，传输层专用：`ws_connect(url, timeout_ms)`（超时控制的 TCP+TLS+HTTP 升级，带浏览器 UA 过 Cloudflare）、`ws_send`（掩码 text/binary）、`ws_recv`（非阻塞、增量解析、自动回 pong）、`ws_close`、`ws_poll_fd`（供 `lan_worker` 的 poll 循环用）。`build.py` 的 `HOST = srcs('host/*.c')` 会自动把它编进 APK，无需改构建。
+- VM 验证：原生 gcc `-Wall -Wextra` 零警告；NDK r27c arm64 交叉编译通过；`ws_client_test` 三路全过——Node WSS（binary 回显）、小写头名+分片 binary 回显、先 greeting 再分片 text 回显（76/1152 字节逐字节回显 + 文本回显，退出 0）。测试里还修了一个真 bug：对端发 close_notify 时 `ws_recv` 原先直接返回 -1、丢掉了已读进缓冲区的最后一条消息，现改为先解析缓冲、再报关闭。
+- 另记（留给下一步 `lan_relay.c` 的决策点）：总方案 §3.3/§4.2 写的控制消息（小写 `join_ok`/`create_ok`、SCAN_RESP 带 base64 `ldn_info`、SYNC 带 `networkInfo`、CONNECT 带 `nodeInfo`）与已上线中继的实际协议（`relay-protocol.ts`，全大写 `CREATE_OK`/`JOIN_OK`，SCAN_RESP 只返回房间摘要、SYNC 只带房间状态、数据帧协议字节是 `0x11` 而非方案写的 `0x01`、数据负载上限 76 字节）对不上，中继里根本没有 `ldn_info` 传输。`lan_relay.c` 动手前须先定：Scan/Connect/SyncNetwork（1152 字节）怎么走——本地按房间成员合成 `ldn_info`、还是给中继补控制消息类型。`ws_client.c` 本身与协议无关，不受影响。
+
+### 16.6 自检清单（Self-verification checklist）
 
 编写完本文档后，确认：
 
