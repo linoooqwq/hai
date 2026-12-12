@@ -461,6 +461,7 @@ class Port:
             self.fps_unlock()
             self.rewrite()
             if o.install: self.pull_captures()
+            else: self.pack_captures()   # the app's mode: the captures are already in the pack, and there is no adb to pull them over
             self.shaders()
             self.host()
             self.apk()
@@ -1214,6 +1215,19 @@ class Port:
             got = adb.pull_new(f'{datapack.files_folder(self.package)}/captured_shaders', self.aw / 'captured_shaders', pattern=lambda n: re.fullmatch(r'[0-9a-f]{16}\.bin', n))
         except AdbError as e: say(f'shaders captured on the device not pulled ({e})'); return
         if got: say(f'{len(got)} shader(s) missing from the bundle, captured on the device: {" ".join(n[:16] for n in got)}')
+
+    def pack_captures(self):
+        """The same captures without a device: the app saves each shader the bundle lacks into the data pack's captured_shaders (gfx_vk_shader.c vk_shader_missing, the pack's own folder in the app's mode), and they are copied here into
+        <build folder>/android/captured_shaders, kept from port to port, for shader_vk.py to translate into the bundle (this game builds its shaders at boot with its own GLSLC, so no game file holds them).
+        The app's mode has no --install and no adb: the pack the port is about to replace is the only place the captures are, and it is read before data() rebuilds it. A first port has no pack, and a pack that missed no shader has no
+        folder: nothing happens, and the folder's contents stay the translation's cache key (a capture already copied is not copied again)"""
+        src, dst = self.data_dir() / 'captured_shaders', self.aw / 'captured_shaders'
+        if not src.is_dir(): return
+        new = [p for p in sorted(src.iterdir()) if p.is_file() and re.fullmatch(r'[0-9a-f]{16}\.bin', p.name) and not (dst / p.name).exists()]
+        if not new: return
+        dst.mkdir(parents=True, exist_ok=True)
+        for p in new: shutil.copy2(p, dst / p.name)
+        say(f'{len(new)} shader(s) missing from the bundle, captured in the pack: {" ".join(p.stem for p in new)}')
 
     def translator(self):
         """The shader translator (dm/gfx/tools/dmsh_xlate over dm/third_party/ryujinx) built from the repository's source with the player's .NET SDK, once for every game,
