@@ -1,0 +1,232 @@
+# 远程 LAN Phase 1 —— 1 天 WebSocket 客户端验证计划
+
+> Status: Plan only — no source files, no vendored MbedTLS, no ws_client.c in this step.
+> Author: agent, lan/ws-client worktree.
+> Date: 2026-12-13.
+> Purpose: Validate Option B (hand-rolled minimal RFC 6455 WebSocket client + vendored MbedTLS 3.x) on a real Android device before any other Phase 1 work.
+> Language: requirements and task records in Chinese; code, commands, log lines and external artifacts in English.
+
+---
+
+## 1. 目标（Goal）
+
+验证在真实 Android 设备上，基于 vendored MbedTLS 3.x 静态库、手写的极简 RFC 6455 WebSocket 客户端能否正常工作。这是 `REMOTE_LAN_PHASE1_PLAN.md` 第 1 章 Option B 中最大的未知点。验证手段是写一份独立测试程序 `devtools/ws_test.c`，让它连接公网 WSS echo 服务器，完成 TLS 握手与 HTTP upgrade，发送 76 字节和 1152 字节两个 binary frame，读回 echo 并逐字节比对。如果能在 1 天内在真机上通过，就采用 Option B；否则触发硬切换，直接 fallback 到 Option C（JNI/OkHttp bridge），不再继续死磕。
+
+---
+
+## 2. 范围（Scope）
+
+- **范围内**：仅做验证。
+  - 将 MbedTLS 3.x vendor 进 `nxnative/dm/third_party/mbedtls/`，并使用裁剪后的 config。
+  - 编写独立测试程序 `devtools/ws_test.c`。
+  - 参照现有 VPX/ZSTD 模式，把 MbedTLS 接入 `nxnative/dm/android/build.py`。
+  - 用 NDK 交叉编译到 `aarch64-linux-android`，adb push 到真机，通过 `adb shell` 运行。
+  - 连接 WSS echo 服务器，验证 76 字节和 1152 字节 binary frame 都能原样返回。
+- **范围外**：不写 `ws_client.c`，不写 `lan_relay.c`，不改 `hle_ldn.c` / `hle_socket.c`，不做 relay server，不做 app UI。
+
+---
+
+## 3. 前置条件（Preconditions，需逐一确认）
+
+- 当前 worktree 为 `/home/hatch/workspace/nx2androidX-ws-client`，分支 `lan/ws-client`，基于 android @ `cf32ed15`。
+- 本 VM 没有 Android NDK，没有 adb，也没有 `tools/` 目录。
+- `nxnative/dm/android/build.py` 默认 `--ndk` 为 `<repo>/tools/android-ndk-r27c` 或 `$ANDROID_NDK_HOME`。
+- 本 checkout 中不存在 `devtools/device.json`。
+- 真正的交叉编译与 adb push/run 必须在用户的手机 / 小电脑侧完成（例如 phone Termux 或已安装 NDK、adb 的小电脑）。
+- `nxnative/dm/third_party/` 目前包含 `libvpx`、`zstd`、`stb_vorbis`、`bcdec`、`flip`、`vulkan-headers`、`libadrenotools`、`fusion-pixel-font`，没有 TLS 或 WebSocket 库。
+- `nxnative/dm/android/build.py` 通过 `HOST = srcs('host/*.c')` 自动收录新增 host C 文件；VPX 和 ZSTD 通过显式 `srcs()` glob 并配 per-library flags 加入编译。MbedTLS 将沿用同一模式。
+
+---
+
+## 4. Step 0 —— 环境确认
+
+在写任何代码之前，先在真实构建 / 测试机器（phone Termux 或小电脑）上确认以下事项：
+
+1. NDK 路径：确认已安装 NDK，例如 `/path/to/android-ndk-r27c`，或已设置 `ANDROID_NDK_HOME`。
+2. adb 可用：运行 `adb devices`，确认目标测试设备已列出。
+3. 测试设备：确认使用哪一台设备 —— Lenovo Y700 或 LG V50S。
+4. Echo 服务器可达性：从测试设备打开浏览器或执行 `ping echo.websocket.org`，确认公网 echo 服务器可达。
+
+如果公网服务器不可达，则准备一个本地 WSS 测试服务器并记录其 URL。
+
+---
+
+## 5. Step 1 —— Vendor MbedTLS 3.x 并接入 build.py
+
+- 将 MbedTLS 3.x 的 `library/*.c` 和 `include/mbedtls/*.h` 复制到 `nxnative/dm/third_party/mbedtls/`。
+- 在 `nxnative/dm/third_party/mbedtls/mbedtls_nx2a.h` 中放置裁剪后的 config。
+- 裁剪 config 要求：
+  - TLS 1.2/1.3 client only。
+  - X.509 CRT parsing。
+  - AES-GCM、SHA-256。
+  - 去掉 server、DTLS、PSA crypto。
+- 在 `nxnative/dm/android/build.py` 中参照 VPX/ZSTD 模式：
+  - 增加 `MBEDTLS = srcs('third_party/mbedtls/library/*.c')`。
+  - 增加 `MBEDTLS_FLAGS`，包含 `-DMBEDTLS_CONFIG_FILE="mbedtls_nx2a.h"` 及所需 include 路径。
+  - 在 `INC` 中加入 `f'-I{DM / "third_party/mbedtls/include"}'`。
+  - 在最终 object 构建列表中把 `MBEDTLS` 加进去，例如 `all_files = HOST + GFX + PORT + ASM + ... + MBEDTLS`。
+- 确认编译 MbedTLS 源文件时确实传入了 `-DMBEDTLS_CONFIG_FILE="mbedtls_nx2a.h"`。
+
+---
+
+## 6. Step 2 —— 编写 `devtools/ws_test.c`
+
+创建一份完全独立的测试程序，不涉及 game、不涉及 `lan_worker`、不涉及 relay 逻辑。
+
+要求行为如下：
+
+1. 从命令行解析目标 WSS URL，默认 `wss://echo.websocket.org`。
+2. TCP connect 到解析后的 host 与 port。
+3. 通过 MbedTLS 完成 TLS handshake。
+4. 完成 HTTP upgrade 到 WebSocket（校验 `Sec-WebSocket-Key`、`Sec-WebSocket-Version`、`Sec-WebSocket-Accept`）。
+5. 发送一个 76 字节的 binary frame（opcode `0x02`）。
+6. 发送一个 1152 字节的 binary frame（opcode `0x02`）。
+7. 分别读回 echo，并与发送内容逐字节比对。
+8. 打印以下日志行（前缀必须严格为 `[ws_test]`）：
+   - `[ws_test] connected`
+   - `[ws_test] sent 76 bytes`
+   - `[ws_test] received 76 bytes OK`
+   - `[ws_test] sent 1152 bytes`
+   - `[ws_test] received 1152 bytes OK`
+   - `[ws_test] tls_handshake_ms: <N> ms`
+   - `[ws_test] rtt_ms: <N> ms`
+   - 出错时： `[ws_test] error: <description>`
+9. 成功返回 `0`，失败返回非零。
+
+本测试中不做 game 集成、不做 virtual-IP routing、不做 `lan_worker` pipe。
+
+---
+
+## 7. Step 3 —— 交叉编译并在设备上运行
+
+在构建机（phone Termux / 小电脑）上执行：
+
+1. 使用 `nxnative/dm/android/build.py` 配合 `--exe` 与一个 dummy game title 做 NDK 交叉编译，或者使用临时最小构建目标只编译出测试二进制。记录实际命令，例如：
+   ```bash
+   python3 nxnative/dm/android/build.py --game <title_id> --exe --out ./ws_test_out
+   ```
+   （实际 link 步骤可能需要把测试 object 与 MbedTLS objects 一起链接出独立的 `ws_test` 可执行文件；若 `build.py` 不直接支持测试二进制，则记录手动 clang 命令。）
+2. 用 `adb push` 将结果二进制推到测试设备。
+3. 用 `adb shell chmod +x /data/local/tmp/ws_test` 设置可执行权限。
+4. 用 `adb shell /data/local/tmp/ws_test` 运行。
+5. 捕获完整 log 输出。
+
+---
+
+## 8. Step 4 —— Echo 服务器选择
+
+首选目标： `wss://echo.websocket.org`。
+
+如果公网服务器从设备不可达：
+
+- Fallback 到本地 WSS 测试服务器（例如用 Node.js `ws` 模块跑一个 LAN 内自签证书 server，或用 Python `websockets`）。
+- 在测试日志和本文档运行记录中注明实际使用的是哪一台服务器。
+
+验收标准对两种服务器都适用。
+
+---
+
+## 9. 验收标准（Acceptance criteria，全部必须满足）
+
+1. 76 字节和 1152 字节两个 binary frame 都逐字节 echo 返回。
+2. TLS handshake 耗时小于 500 ms。
+3. Round-trip 耗时小于 100 ms。
+4. 日志中出现以下行：
+   - `[ws_test] connected`
+   - `[ws_test] sent 76 bytes`
+   - `[ws_test] received 76 bytes OK`
+   - `[ws_test] sent 1152 bytes`
+   - `[ws_test] received 1152 bytes OK`
+5. 测试二进制退出码为 `0`。
+
+任一项失败即记录失败并执行硬切换触发。
+
+---
+
+## 10. 时间预算（1 天）
+
+| Step | 任务 | 预计耗时 |
+|------|------|----------|
+| 0 | 环境确认（NDK、adb、设备、echo 服务器可达性） | 0.5 h |
+| 1 | Vendor MbedTLS 3.x 并接入 `build.py` | 3 h |
+| 2 | 编写 `devtools/ws_test.c`（connect、TLS、WS framing、echo 校验） | 3 h |
+| 3 | 交叉编译到 `aarch64-linux-android`、adb push、`adb shell` 运行 | 1 h |
+| 4 | 真机运行与 framing 边界修复（fragmentation、masking、大 frame） | 2 h |
+| 缓冲 | 意外的 config / 构建 / 设备问题 | 0.5 h |
+| **合计** | | **1 天** |
+
+---
+
+## 11. 硬切换触发（Hard switch trigger，规则而非建议）
+
+如果调试 **1 天** 后测试仍未通过，立即停止 Option B，切换到 fallback Option C（JNI bridge to OkHttp WebSocket），不得继续死磕。
+
+“1 天调试”的定义：
+
+- 计时从 Step 0 完成、开始写代码算起。
+- 结束条件为当天结束，或累计 8 小时专注调试先到者为准。
+- 项目 owner 对是否到达 1 天限制有最终决定权；agent 记录决策时间与原因。
+
+切换动作：
+
+- 将当前 MbedTLS / `ws_test.c` 的尝试归档为 note。
+- 启动 Option C：预计 ~2 天 rework，约 200 LOC Java + 150 LOC C bridge + pipe/socketpair data path。
+- 不允许在 1 天限制后继续 Option B。
+
+---
+
+## 12. 风险与缓解（Risks and mitigations）
+
+| 风险 | 缓解 |
+|------|------|
+| MbedTLS config 在 NDK arm64 上编不过 | 裁剪为 client-only，关闭 PSA/DTLS/server；先用 `-w` 编译，再逐步恢复 warning。 |
+| WebSocket framing 有 bug（continuation / 大消息） | 同时测试 76 字节和 1152 字节；保留 2 KB 测试 payload 用于快速验证。 |
+| `ws_poll_fd` 无法暴露原始 TCP fd | 记录：若无法暴露，`lan_worker` 集成需使用 pipe + reader thread，额外延迟约 0.5 ms，对游戏帧可接受。 |
+| Android 上 BoringSSL 冲突 | MbedTLS 作为 static library 编译并使用 hidden visibility；不链接系统 OpenSSL/BoringSSL。 |
+| 公网 echo 服务器不可用 | Fallback 到本地 WSS 测试服务器并记录实际使用。 |
+| 大 `ldn_info` 消息（1152 字节）分片 | 在测试中验证单 frame 与多 frame 行为，覆盖到 2 KB。 |
+
+---
+
+## 13. 虚拟网络（新网段）
+
+全文统一使用新的虚拟网络范围：
+
+- Subnet: `10.114.0.0/16`
+- Host / room creator: `10.114.0.1`
+- Subnet mask: `255.255.0.0`
+- Broadcast: `10.114.255.255`
+
+旧的家庭路由器常见网段已被 S2Arm 借鉴替换为 `10.114.0.0/16`，见 `REMOTE_LAN_PHASE1_PLAN.md` Appendix C.1。本文档中不再书写旧的网段。
+
+---
+
+## 14. 参考（References）
+
+- `REMOTE_LAN_PHASE1_PLAN.md` section 1（WS client library decision, Option B, validation step）。
+- `REMOTE_LAN_PHASE1_PLAN.md` section 3（`ws_client.c` / `ws_client.h` design, `lan_worker` integration）。
+- `REMOTE_LAN_PHASE1_PLAN.md` section 6.1（WS client validation test）。
+- `REMOTE_LAN_PHASE1_PLAN.md` Appendix C.1（S2Arm `10.114.0.0/16` borrowing）。
+- `REMOTE_LAN_BORROW_LIST.md` section 7（S2Arm virtual network, Eden room UI）。
+- `AGENTS.md`: worktree discipline, Conventional Commits in English lowercase, external artifacts in English, requirements in Chinese.
+
+---
+
+## 15. 自检清单（Self-verification checklist）
+
+编写完本文档后，确认：
+
+- [ ] 需求与任务记录使用中文，代码/命令/日志/外部产物使用英文。
+- [ ] 第 1 章清晰阐述了目标（在真机上验证 Option B）。
+- [ ] 第 2 章明确范围仅为验证，不包含 `ws_client.c` / `lan_relay.c` / `hle_*.c` 改动。
+- [ ] 第 4 章（Step 0）覆盖 NDK 路径、adb、测试设备、echo 服务器可达性。
+- [ ] 第 5 章（Step 1）描述 vendor MbedTLS 3.x、裁剪 config、按 VPX/ZSTD 模式接入 `build.py`。
+- [ ] 第 6 章（Step 2）描述 `devtools/ws_test.c`，包含 76 字节 / 1152 字节 frame、逐字节 echo 校验、规定日志行。
+- [ ] 第 7 章（Step 3）覆盖 NDK 交叉编译、adb push、`adb shell` 运行。
+- [ ] 第 8 章（Step 4）覆盖 `wss://echo.websocket.org` 与本地 WSS fallback。
+- [ ] 第 9 章列出全部验收标准，包括规定日志行和时延阈值。
+- [ ] 第 10 章给出 1 天时间预算并拆分到各 step。
+- [ ] 第 11 章以规则形式写出硬切换触发，定义“1 天调试”并指明 fallback Option C。
+- [ ] 第 12 章列出风险与缓解，包括 MbedTLS config、fragmentation、`ws_poll_fd`、BoringSSL、echo server、大消息分片。
+- [ ] 第 13 章仅使用 `10.114.0.0/16`，不使用旧的家庭路由器网段。
+- [ ] `grep "10\.0\.0" REMOTE_LAN_WS_VERIFY_PLAN.md` 返回零匹配。
