@@ -24,6 +24,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <time.h>
@@ -314,6 +315,40 @@ static int tls_read_exact(tls_t *t, unsigned char *buf, size_t len)
 /* WebSocket framing (RFC 6455, client side)                           */
 /* ------------------------------------------------------------------ */
 
+/* Case-insensitive response-header lookup. HTTP header names are
+ * case-insensitive (RFC 9110), and some servers send them lowercase:
+ * echo.websocket.org (Fly.io) replies "sec-websocket-accept:" and a
+ * case-sensitive strstr for "Sec-WebSocket-Accept:" misses it even when
+ * the value is correct. Copies the trimmed value into buf; returns 0 on
+ * success, -1 when the header is absent or the value does not fit. */
+static int header_value(const char *resp, const char *name, char *buf, size_t cap)
+{
+    size_t nlen = strlen(name);
+    const char *p = resp;
+    while (*p) {
+        const char *eol = strstr(p, "\r\n");
+        if (!eol)
+            break;
+        const char *colon = memchr(p, ':', (size_t) (eol - p));
+        if (colon && (size_t) (colon - p) == nlen && strncasecmp(p, name, nlen) == 0) {
+            const char *v = colon + 1;
+            while (v < eol && (*v == ' ' || *v == '\t'))
+                v++;
+            const char *vend = eol;
+            while (vend > v && (vend[-1] == ' ' || vend[-1] == '\t'))
+                vend--;
+            size_t vlen = (size_t) (vend - v);
+            if (vlen >= cap)
+                return -1;
+            memcpy(buf, v, vlen);
+            buf[vlen] = '\0';
+            return 0;
+        }
+        p = eol + 2;
+    }
+    return -1;
+}
+
 static int ws_http_upgrade(tls_t *t, const ws_url_t *url, char *accept_out,
                            size_t accept_cap)
 {
@@ -380,9 +415,14 @@ static int ws_http_upgrade(tls_t *t, const ws_url_t *url, char *accept_out,
         fprintf(stderr, "[ws_test] error: upgrade rejected: %.64s\n", resp);
         return -1;
     }
-    if (!strstr(resp, "Sec-WebSocket-Accept:") ||
-        !strstr(resp, accept_out)) {
-        fprintf(stderr, "[ws_test] error: Sec-WebSocket-Accept mismatch\n");
+    char got_accept[64];
+    if (header_value(resp, "sec-websocket-accept", got_accept, sizeof(got_accept)) != 0) {
+        fprintf(stderr, "[ws_test] error: Sec-WebSocket-Accept header missing\n");
+        return -1;
+    }
+    if (strcmp(got_accept, accept_out) != 0) {
+        fprintf(stderr, "[ws_test] error: Sec-WebSocket-Accept mismatch (got '%s', want '%s')\n",
+                got_accept, accept_out);
         return -1;
     }
     return 0;

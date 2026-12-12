@@ -223,7 +223,16 @@
 - 分片重组专项（Python 裸 WSS 服务器，`wss://127.0.0.1:8444/`，每条 echo 拆成两个 fragment 发回）：76 与 1152 字节均逐字节回显，退出码 0。**通过。**
 - 待做（真机）：NDK arm64 交叉编译 + adb 推真机，对公网 `wss://echo.websocket.org` 跑同一验收（握手 <500 ms、RTT <100 ms）。
 
-### 16.2 自检清单（Self-verification checklist）
+### 16.2 真机首跑失败与修复（2026-12-13）
+
+- 用户在 Y700 Termux 上跑 `ws_test_arm64`：TLS 连上（`connected`），但卡在 `Sec-WebSocket-Accept mismatch`。
+- 根因：不是 accept 算法错（本地 Node 服务器上算对了），是 **HTTP 头名大小写**：`echo.websocket.org` 现由 Fly.io 托管，握手响应头名全小写（`sec-websocket-accept:`），而 `ws_test.c` 用大小写敏感的 `strstr` 找 `Sec-WebSocket-Accept:`。curl 复核：对 RFC 样例 nonce 服务器回的 accept 值 `s3pPLMBiTxaQ9kYGzzhZRbK+xOo=` 与本地算的一致。
+- 修复：`ws_test.c` 新增 `header_value()`，按 RFC 9110 大小写不敏感地找头、去空白后精确比对值；缺头与值不符分开报错。`tls verify OPTIONAL (flags 0x08)` 只是证书链不受信、OPTIONAL 模式继续跑，不是失败原因。
+- 重验（VM，修后原生二进制）：Node WSS（标准大小写）与分片+小写头名服务器（复现 Fly.io 行为）均通过——76/1152 字节逐字节回显，握手 4–5 ms，RTT 41–82 ms，退出码 0。
+- 新 arm64 二进制已编好（sha256 `96669397…dec9a71`），待用户重跑。
+- 附：VM 重启会清 `/tmp`，本地回显服务器与证书已改放 `~/workspace/ws-echo/`（持久化）；NDK 在 `~/workspace/toolchains/`，不受影响。
+
+### 16.3 自检清单（Self-verification checklist）
 
 编写完本文档后，确认：
 
