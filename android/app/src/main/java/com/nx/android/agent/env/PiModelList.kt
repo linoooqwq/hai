@@ -159,6 +159,15 @@ class PiModelList @Inject constructor(
             // probe passes — the GLM trap from 2026-12-01. Real verification is
             // a real screenshot in chat after the rebuild.
             "gemini-3.5-flash",
+            // Unified free-quota gateway virtual models (added 2026-12-12):
+            // "auto" and "auto-vision" on the user's mika-gateway
+            // (mika.go.altare.global) route to whichever free provider still
+            // has quota; a request carrying an image is switched to the
+            // vision chain server-side, so both ids accept pictures. pi's
+            // catalog cannot know these virtual ids, so without this entry
+            // screenshots are stripped before they ever reach the gateway.
+            "auto",
+            "auto-vision",
         )
 
         /** Whether this model id is a known natively-multimodal model, ignoring provider prefix and case. */
