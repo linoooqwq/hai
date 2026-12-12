@@ -4,9 +4,12 @@
  *
  * Connects to a WSS echo server (default wss://echo.websocket.org), sends
  * a 76-byte and a 1152-byte binary frame, and verifies the echo byte for
- * byte. This is the validation step of REMOTE_LAN_PHASE1_PLAN.md section 1
- * / section 6.1. It is NOT game code: no lan_worker, no relay, no virtual
- * IP routing here.
+ * byte. The echo may come back as a text frame (some servers echo binary
+ * as text), and the server may send an unsolicited greeting frame first;
+ * both are tolerated: only the frame whose length matches the sent size
+ * is checked. This is the validation step of REMOTE_LAN_PHASE1_PLAN.md
+ * section 1 / section 6.1. It is NOT game code: no lan_worker, no relay,
+ * no virtual IP routing here.
  *
  * Usage: ws_test [--insecure] [wss://host[:port][/path]]
  *
@@ -470,11 +473,17 @@ static int ws_send_binary(tls_t *t, const unsigned char *payload, size_t len)
     return 0;
 }
 
-/* Receive one complete binary message, reassembling continuation frames.
- * Replies to ping with pong. Returns payload length, or -1 on error. */
-static long ws_recv_binary(tls_t *t, unsigned char *buf, size_t cap)
+/* Receive one complete message, reassembling continuation frames.
+ * Replies to ping with pong. Accepts text (0x1) and binary (0x2) data
+ * frames: some echo servers (echo.websocket.org behind Fly.io) echo a
+ * binary message back as text, and may first send a greeting text frame
+ * ("Request served by ..."). The caller checks length and payload, so
+ * this function only reports what arrived. Returns payload length, or
+ * -1 on error; *opcode_out gets the first frame's opcode. */
+static long ws_recv_msg(tls_t *t, unsigned char *buf, size_t cap, int *opcode_out)
 {
     size_t total = 0;
+    int msg_opcode = -1;
     for (;;) {
         unsigned char h[2];
         if (tls_read_exact(t, h, 2) != 0)
@@ -528,10 +537,16 @@ static long ws_recv_binary(tls_t *t, unsigned char *buf, size_t cap)
                 return -1;
             continue;
         }
-        if (opcode != 0x2 && opcode != 0x0) {
+        if (opcode != 0x2 && opcode != 0x1 && opcode != 0x0) {
             fprintf(stderr, "[ws_test] error: unexpected opcode 0x%x\n", opcode);
             return -1;
         }
+        if (opcode == 0x0 && msg_opcode < 0) {
+            fprintf(stderr, "[ws_test] error: continuation frame without a message\n");
+            return -1;
+        }
+        if (opcode != 0x0)
+            msg_opcode = opcode;
         if (total + len > cap) {
             fprintf(stderr, "[ws_test] error: message larger than buffer\n");
             return -1;
@@ -545,8 +560,10 @@ static long ws_recv_binary(tls_t *t, unsigned char *buf, size_t cap)
             }
             total += (size_t) len;
         }
-        if (fin)
+        if (fin) {
+            *opcode_out = msg_opcode;
             return (long) total;
+        }
     }
 }
 
@@ -616,18 +633,49 @@ int main(int argc, char **argv)
         }
         printf("[ws_test] sent %zu bytes\n", n);
         fflush(stdout);
-        long got = ws_recv_binary(&t, recv_buf, sizeof(recv_buf));
-        if (got < 0) {
-            tls_close(&t);
-            return 6;
+        /* The echo may arrive as a text frame, and the server may send an
+         * unsolicited frame first (a greeting). Skip frames whose length
+         * cannot be the echo; verify the one that matches by payload. */
+        int ok = 0;
+        for (int attempt = 0; attempt < 5 && !ok; attempt++) {
+            int opcode = 0;
+            long got = ws_recv_msg(&t, recv_buf, sizeof(recv_buf), &opcode);
+            if (got < 0) {
+                tls_close(&t);
+                return 6;
+            }
+            if ((size_t) got != n) {
+                const char *kind = opcode == 0x1 ? "text" : "binary";
+                if (opcode == 0x1 && got > 0 && got <= 256) {
+                    char preview[49];
+                    size_t plen = (size_t) got < 48 ? (size_t) got : 48;
+                    for (size_t k = 0; k < plen; k++) {
+                        unsigned char c = recv_buf[k];
+                        preview[k] = (c >= 0x20 && c < 0x7f) ? (char) c : '.';
+                    }
+                    preview[plen] = '\0';
+                    printf("[ws_test] note: skipped %s frame, %ld bytes: \"%s\"\n",
+                           kind, got, preview);
+                } else {
+                    printf("[ws_test] note: skipped %s frame, %ld bytes\n", kind, got);
+                }
+                fflush(stdout);
+                continue;
+            }
+            if (memcmp(send_buf, recv_buf, n) != 0) {
+                fprintf(stderr, "[ws_test] error: echo payload mismatch for %zu bytes (%s frame)\n",
+                        n, opcode == 0x1 ? "text" : "binary");
+                tls_close(&t);
+                return 7;
+            }
+            ok = 1;
         }
-        int64_t rtt = now_ms() - start;
-        if ((size_t) got != n || memcmp(send_buf, recv_buf, n) != 0) {
-            fprintf(stderr, "[ws_test] error: echo mismatch for %zu bytes (got %ld)\n",
-                    n, got);
+        if (!ok) {
+            fprintf(stderr, "[ws_test] error: no matching echo for %zu bytes after 5 frames\n", n);
             tls_close(&t);
             return 7;
         }
+        int64_t rtt = now_ms() - start;
         printf("[ws_test] received %zu bytes OK\n", n);
         printf("[ws_test] rtt_ms: %lld ms\n", (long long) rtt);
         fflush(stdout);

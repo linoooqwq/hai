@@ -232,7 +232,16 @@
 - 新 arm64 二进制已编好（sha256 `96669397…dec9a71`），待用户重跑。
 - 附：VM 重启会清 `/tmp`，本地回显服务器与证书已改放 `~/workspace/ws-echo/`（持久化）；NDK 在 `~/workspace/toolchains/`，不受影响。
 
-### 16.3 自检清单（Self-verification checklist）
+### 16.3 真机二跑失败与修复（2026-12-13）
+
+- 用户重跑修后版：握手过了，但 `sent 76 bytes` 后报 `unexpected opcode 0x1`——服务器回的是 text 帧。
+- 根因：`echo.websocket.org`（Fly.io 版）握手后先发一个 greeting text 帧（curl 复核时响应体里能看到 `Request served by <id>`），且很可能把 binary 回显成 text；客户端之前只认 binary opcode（0x2），见 0x1 直接报错。
+- 修复：接收改成 `ws_recv_msg()`，text（0x1）与 binary（0x2）都接受、分片照常重组；主循环里长度对不上的帧先跳过并打 `note:` 行（带文本预览），长度对上的帧按负载逐字节核对（opcode 不论）。ping/close 处理不变。
+- 重验（VM，修后原生二进制）：三路全过——①Node WSS（binary 回显）②小写头名+分片 binary 回显 ③新造的 text_echo_server（先发 greeting、再把 binary 分片回成 text）：76/1152 字节逐字节回显，握手 4–46 ms，RTT 41–83 ms，退出码 0。
+- 另记：真机这次 TLS 握手 1054 ms，超过方案 500 ms 的验收线；到公开 echo 服务器 + 手机网络的耗时，不一定代表真机本身慢，先记着，修完 opcode 后看握手耗时稳不稳定再定。
+- 新 arm64 二进制已编好（sha256 `1dcc3876…be10d234`），待用户再跑。
+
+### 16.4 自检清单（Self-verification checklist）
 
 编写完本文档后，确认：
 
