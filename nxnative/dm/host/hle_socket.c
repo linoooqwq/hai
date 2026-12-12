@@ -11,6 +11,7 @@
 // Off by default: every other game takes its offline branch from Socket failing, and none was tested with sockets that work
 // Not cut, in both modes: Inet* / nnsocketInet* byte order and address text conversion (pure computation, they keep running in the SDK). Name resolution stays cut (no internet play).
 #include "hle.h"
+#include "lan_relay.h"
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -24,7 +25,7 @@
 int dm_lan_on(void);   // hle_ldn.c: local play over the LAN is on (DM_LAN=1)
 static int sk_lo(void) { return DM_GAME_SOCK_LOOPBACK && !dm_lan_on(); }   // offline sockets on the loopback interface only (profile sock_loopback, above)
 static int sa_loop(const struct sockaddr_in *a) { return (ntohl(a->sin_addr.s_addr) >> 24) == 127; }
-enum { SK_ENETDOWN = 100, SK_EAI_FAIL = 4, SK_EBADF = 9, SK_EINVAL = 22, SK_EMFILE = 24, SK_EAFNOSUPPORT = 97, SK_EADDRNOTAVAIL = 99 };   // Linux numbering (above)
+enum { SK_ENETDOWN = 100, SK_EAI_FAIL = 4, SK_EBADF = 9, SK_EAGAIN = 11, SK_EINVAL = 22, SK_EMFILE = 24, SK_EAFNOSUPPORT = 97, SK_EADDRNOTAVAIL = 99 };   // Linux numbering (above)
 static __thread int t_skerr = SK_ENETDOWN;
 static int sk_fail(void) { t_skerr = SK_ENETDOWN; return -1; }
 static int sk_seterr(int e) { t_skerr = e; return -1; }
@@ -55,6 +56,8 @@ static int lan_trace(void) { static int t = -1; if (t < 0) { const char *e = get
 // ---------- LAN: the guest's descriptors ----------
 #define SK_MAX 256
 static int g_fd[SK_MAX];   // host descriptor + 1 (0 = free); guest descriptors start at 3 as a process's do
+static int g_sktype[SK_MAX];   // SOCK_DGRAM / SOCK_STREAM, as the guest created it
+static uint16_t g_skport[SK_MAX];   // the port the socket is bound to (host order, 0 = not bound yet): the relay queue is routed by it
 static pthread_mutex_t g_fdmu = PTHREAD_MUTEX_INITIALIZER;
 static int fd_new(int h) {
     pthread_mutex_lock(&g_fdmu);
@@ -63,6 +66,65 @@ static int fd_new(int h) {
 }
 static int fd_host(int s) { return s >= 0 && s < SK_MAX ? g_fd[s] - 1 : -1; }
 #define HFD(s) int h = fd_host(s); if (h < 0) return sk_seterr(SK_EBADF)
+
+// ---------- relay mode: inbound frames queued per game socket ----------
+static void sa_out(const struct sockaddr_in *h, void *g, unsigned *gn);   /* defined below (sockaddr conversion) */
+// A frame arriving on the relay carries a destination port; it belongs to
+// the game UDP socket bound to that port. lan_worker drains the relay
+// pipe (hle_ldn.c) and delivers frames here; RecvFrom/Poll/Select drain
+// the queue before touching the host socket. Drops the oldest datagram
+// when full, as UDP does.
+#define LAN_RQ_MAX 32
+typedef struct { uint32_t src_ip; uint16_t src_port; uint8_t data[LAN_MAX_UDP_PAYLOAD]; size_t len; } lan_rq_item;
+typedef struct { lan_rq_item items[LAN_RQ_MAX]; int head, count; } lan_rq;
+static lan_rq g_rq[SK_MAX];
+static pthread_mutex_t g_rqmu = PTHREAD_MUTEX_INITIALIZER;
+static void rq_clear_locked(int s) { memset(&g_rq[s], 0, sizeof g_rq[s]); }
+int dm_lan_relay_deliver(uint32_t src_ip, uint32_t dst_ip, uint16_t src_port, uint16_t dst_port, const uint8_t *data, size_t len) {
+    (void)dst_ip;
+    if (len > LAN_MAX_UDP_PAYLOAD) return -1;
+    pthread_mutex_lock(&g_fdmu);
+    int s = -1;
+    for (int i = 3; i < SK_MAX; i++) if (g_fd[i] && g_sktype[i] == SOCK_DGRAM && g_skport[i] == dst_port) { s = i; break; }
+    pthread_mutex_unlock(&g_fdmu);
+    if (s < 0) { if (lan_trace()) LOG("[lan] relay frame to port %u: no game socket bound to it, dropped", dst_port); return -1; }
+    pthread_mutex_lock(&g_rqmu);
+    lan_rq *q = &g_rq[s];
+    if (q->count == LAN_RQ_MAX) { q->head = (q->head + 1) % LAN_RQ_MAX; q->count--; }   /* full: drop the oldest */
+    lan_rq_item *it = &q->items[(q->head + q->count) % LAN_RQ_MAX];
+    it->src_ip = src_ip; it->src_port = src_port; it->len = len;
+    memcpy(it->data, data, len);
+    q->count++;
+    pthread_mutex_unlock(&g_rqmu);
+    return 0;
+}
+static int rq_ready(int s) {   /* true when the socket's relay queue holds a datagram (any thread) */
+    if (s < 0 || s >= SK_MAX) return 0;
+    pthread_mutex_lock(&g_rqmu);
+    int n = g_rq[s].count > 0;
+    pthread_mutex_unlock(&g_rqmu);
+    return n;
+}
+/* Take one datagram from the socket's relay queue (0 = delivered, -1 = empty).
+ * MSG_PEEK (0x2) copies without removing. Sets EAGAIN when empty. */
+static long rq_take(int s, void *b, unsigned long n, int f, void *a, unsigned *an) {
+    pthread_mutex_lock(&g_rqmu);
+    lan_rq *q = &g_rq[s];
+    if (!q->count) { pthread_mutex_unlock(&g_rqmu); return sk_seterr(SK_EAGAIN); }
+    lan_rq_item *it = &q->items[q->head];
+    size_t len = it->len < n ? it->len : n;
+    memcpy(b, it->data, len);
+    if (a && an) { struct sockaddr_in sa = {.sin_family = AF_INET, .sin_port = htons(it->src_port), .sin_addr.s_addr = it->src_ip}; sa_out(&sa, a, an); }
+    if (!(f & 2)) { q->head = (q->head + 1) % LAN_RQ_MAX; q->count--; }
+    pthread_mutex_unlock(&g_rqmu);
+    return (long)len;
+}
+static uint16_t sk_bound_port(int s, int h) {   /* the socket's bound port (host order); records it when the OS assigned one */
+    if (g_skport[s]) return g_skport[s];
+    struct sockaddr_in sa; socklen_t sn = sizeof sa;
+    if (getsockname(h, (void *)&sa, &sn) == 0 && sa.sin_port) g_skport[s] = ntohs(sa.sin_port);
+    return g_skport[s];
+}
 
 // Host error number → Horizon's (Linux numbering: the same on Android; Darwin's from 35 on are FreeBSD's)
 static int bsd_errno(int e) {
@@ -151,24 +213,30 @@ static int lan_socket_(int fam, int type, int proto) {
 #ifdef __APPLE__
     int one = 1; setsockopt(h, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
 #endif
-    int s = fd_new(h); if (s >= 0) LOG("[lan] socket %d: type %d protocol %d%s", s, type & 0xffff, proto, sk_lo() ? " (offline: loopback only, game profile sock_loopback)" : "");
+    int s = fd_new(h); if (s >= 0) { g_sktype[s] = type & 0xffff; g_skport[s] = 0; LOG("[lan] socket %d: type %d protocol %d%s", s, type & 0xffff, proto, sk_lo() ? " (offline: loopback only, game profile sock_loopback)" : ""); }
     return s;
 }
 static int lan_close_(int s) {
     pthread_mutex_lock(&g_fdmu); int h = fd_host(s); if (h >= 0) g_fd[s] = 0; pthread_mutex_unlock(&g_fdmu);
     if (h < 0) return sk_seterr(SK_EBADF);
+    pthread_mutex_lock(&g_rqmu); rq_clear_locked(s); pthread_mutex_unlock(&g_rqmu);
+    g_sktype[s] = 0; g_skport[s] = 0;
     SKR(close(h));
 }
 static int lan_bind_(int s, const void *a, unsigned n) {
     HFD(s); struct sockaddr_in sa; if (sa_in(a, n, &sa)) return -1;
     if (sk_lo() && !sa.sin_addr.s_addr) sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);   // any address: the loopback interface only
     if (sk_lo() && !sa_loop(&sa)) return sk_seterr(SK_EADDRNOTAVAIL);   // no other interface offline
-    SKR(bind(h, (void *)&sa, sizeof sa));
+    if (bind(h, (void *)&sa, sizeof sa) < 0) return sk_err();
+    sk_bound_port(s, h);   /* record the bound port (the OS may have assigned one) */
+    return 0;
 }
 static int lan_connect_(int s, const void *a, unsigned n) {
     HFD(s); struct sockaddr_in sa; if (sa_in(a, n, &sa)) return -1;
     if (sk_lo() && !sa_loop(&sa)) return sk_fail();   // offline: only 127.0.0.0/8 is reachable
-    SKR(connect(h, (void *)&sa, sizeof sa));
+    if (connect(h, (void *)&sa, sizeof sa) < 0) return sk_err();
+    sk_bound_port(s, h);   /* a connected UDP socket has a local port too */
+    return 0;
 }
 static int lan_listen_(int s, int n) { HFD(s); SKR(listen(h, n)); }
 static int lan_accept_(int s, void *a, unsigned *an) {
@@ -203,15 +271,52 @@ static int lan_fcntl_(int s, int cmd, int arg) {   // F_GETFL 3 / F_SETFL 4 with
     return 0;
 }
 static long lan_recvfrom_(int s, void *b, unsigned long n, int f, void *a, unsigned *an) {
-    HFD(s); struct sockaddr_in sa; socklen_t sn = sizeof sa; memset(&sa, 0, sizeof sa);
+    HFD(s);
+    if (dm_lan_relay_on() && g_sktype[s] == SOCK_DGRAM) {
+        /* The relay queue first: a blocking socket waits here (polling
+         * the host socket in 100 ms rounds so a local datagram still
+         * wakes it), a non-blocking one returns EAGAIN at once. */
+        for (;;) {
+            long q = rq_take(s, b, n, f, a, an);
+            if (q >= 0) return q;
+            if (q < 0 && (f & 0x80 || (fcntl(h, F_GETFL) & O_NONBLOCK))) return -1;   /* MSG_DONTWAIT, or the socket is non-blocking */
+            struct pollfd p = {h, POLLIN, 0};
+            int r = poll(&p, 1, 100);
+            if (r < 0) return sk_err();
+            if (r > 0) {
+                struct sockaddr_in sa; socklen_t sn = sizeof sa; memset(&sa, 0, sizeof sa);
+                long rr = recvfrom(h, b, n, msg_flags(f), (void *)&sa, &sn);
+                if (rr < 0) return sk_err();
+                if (a && an) sa_out(&sa, a, an);
+                return rr;
+            }
+        }
+    }
+    struct sockaddr_in sa; socklen_t sn = sizeof sa; memset(&sa, 0, sizeof sa);
     long r = recvfrom(h, b, n, msg_flags(f), (void *)&sa, &sn); if (r < 0) return sk_err();
     if (a && an) sa_out(&sa, a, an);
     return r;
 }
+/* True when the destination is on the virtual network (10.114.0.0/16,
+ * broadcast included). Built with htonl: a bare hex literal has the
+ * wrong byte order here. */
+static int lan_is_virtual(uint32_t ip) { return (ip & htonl(0xFFFF0000u)) == htonl(0x0A720000u); }
 static long lan_sendto_(int s, const void *b, unsigned long n, int f, const void *a, unsigned an) {
     HFD(s);
     if (!a) SKR(send(h, b, n, msg_flags(f) | NOSIG));
     struct sockaddr_in sa; if (sa_in(a, an, &sa)) return -1;
+    if (dm_lan_relay_on() && g_sktype[s] == SOCK_DGRAM && lan_is_virtual(sa.sin_addr.s_addr)) {
+        /* Game UDP to a virtual address goes through the relay, never
+         * out the real interface (10.114.0.0/16 is not routable). The
+         * source is our virtual address and our bound port; the relay
+         * rewrites the source to the sender's virtual IP anyway. */
+        uint32_t src_ip = dm_lan_relay_virtual_ip();
+        if (!src_ip) return sk_seterr(SK_ENETDOWN);   /* not in a room yet */
+        uint16_t src_port = sk_bound_port(s, h);
+        int r = dm_lan_relay_send_udp(src_ip, sa.sin_addr.s_addr, src_port, ntohs(sa.sin_port), b, n);
+        if (r < 0) return sk_seterr(SK_ENETDOWN);
+        return (long)r;
+    }
     if (sk_lo() && !sa_loop(&sa)) return sk_fail();   // offline: only 127.0.0.0/8 is reachable
     SKR(sendto(h, b, n, msg_flags(f) | NOSIG, (void *)&sa, sizeof sa));
 }
@@ -220,6 +325,8 @@ static long lan_sendto_(int s, const void *b, unsigned long n, int f, const void
 static int lan_poll_(void *fds, uint64_t n, int ms) {
     sk_pollfd *p = fds; if (n > 64) return sk_seterr(SK_EINVAL);
     struct pollfd hp[64];
+    int qready = 0;   /* a relay queue with a datagram must not be waited out */
+    for (uint64_t i = 0; i < n; i++) if (p[i].fd >= 0 && (p[i].events & 1) && rq_ready(p[i].fd)) qready = 1;
     for (uint64_t i = 0; i < n; i++) {
         hp[i].fd = p[i].fd < 0 ? -1 : fd_host(p[i].fd); hp[i].revents = 0;
         hp[i].events = (p[i].events & 7) | (p[i].events & 0x40 ? POLLIN : 0);
@@ -227,11 +334,12 @@ static int lan_poll_(void *fds, uint64_t n, int ms) {
     }
     int bad = 0;
     for (uint64_t i = 0; i < n; i++) if (hp[i].fd == -2) { hp[i].fd = -1; bad = 1; }
-    int r = poll(hp, n, bad ? 0 : ms); if (r < 0) return sk_err();
+    int r = poll(hp, n, bad ? 0 : (qready ? 0 : ms)); if (r < 0) return sk_err();
     r = 0;
     for (uint64_t i = 0; i < n; i++) {
         int16_t rv = hp[i].revents & 0x3f;
         if (p[i].fd >= 0 && fd_host(p[i].fd) < 0) rv = 0x20;
+        if (p[i].fd >= 0 && (p[i].events & 1) && rq_ready(p[i].fd)) rv |= 0x1 | (p[i].events & 0x40 ? 0x40 : 0);   /* relay queue: readable now */
         if (rv & POLLIN && p[i].events & 0x40) rv |= 0x40;
         p[i].revents = rv; r += rv != 0;
     }
@@ -240,13 +348,17 @@ static int lan_poll_(void *fds, uint64_t n, int ms) {
 static int lan_select_(int nfds, uint64_t *rs, uint64_t *ws, uint64_t *es, const int64_t *tv) {
     struct pollfd hp[64]; int map[64], k = 0;
     if (nfds > SK_MAX) nfds = SK_MAX;
+    uint64_t orig_rs[4] = {0};   /* the read set as the game passed it (the loop below clears it) */
+    for (int fd = 0; fd < nfds; fd++) if (rs && rs[fd >> 6] >> (fd & 63) & 1) orig_rs[fd >> 6] |= 1ull << (fd & 63);
+    int qready = 0;   /* a relay queue with a datagram must not be waited out */
+    for (int fd = 0; fd < nfds; fd++) if (orig_rs[fd >> 6] >> (fd & 63) & 1 && rq_ready(fd)) qready = 1;
     for (int fd = 0; fd < nfds; fd++) {
         int ev = (rs && rs[fd >> 6] >> (fd & 63) & 1 ? POLLIN : 0) | (ws && ws[fd >> 6] >> (fd & 63) & 1 ? POLLOUT : 0) | (es && es[fd >> 6] >> (fd & 63) & 1 ? POLLPRI : 0);
         if (!ev) continue;
         if (fd_host(fd) < 0 || k == 64) return sk_seterr(SK_EBADF);
         hp[k] = (struct pollfd){fd_host(fd), (short)ev, 0}; map[k++] = fd;
     }
-    int r = poll(hp, k, tv ? (int)(tv[0] * 1000 + tv[1] / 1000) : -1); if (r < 0) return sk_err();
+    int r = poll(hp, k, qready ? 0 : (tv ? (int)(tv[0] * 1000 + tv[1] / 1000) : -1)); if (r < 0) return sk_err();
     for (int i = 0; i < k; i++) { int fd = map[i]; uint64_t b = 1ull << (fd & 63); if (rs) rs[fd >> 6] &= ~b; if (ws) ws[fd >> 6] &= ~b; if (es) es[fd >> 6] &= ~b; }
     r = 0;
     for (int i = 0; i < k; i++) {
@@ -255,6 +367,8 @@ static int lan_select_(int nfds, uint64_t *rs, uint64_t *ws, uint64_t *es, const
         if (ws && rv & (POLLOUT | POLLERR) && hp[i].events & POLLOUT) { ws[fd >> 6] |= b; r++; }
         if (es && rv & POLLPRI) { es[fd >> 6] |= b; r++; }
     }
+    /* A relay queue makes its socket readable even when the host socket has nothing. */
+    for (int fd = 0; fd < nfds; fd++) if (rs && orig_rs[fd >> 6] >> (fd & 63) & 1 && rq_ready(fd)) { uint64_t b = 1ull << (fd & 63); if (!(rs[fd >> 6] & b)) { rs[fd >> 6] |= b; r++; } }
     return r;
 }
 
