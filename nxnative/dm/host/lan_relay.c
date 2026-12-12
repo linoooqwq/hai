@@ -76,7 +76,12 @@ const char *dm_lan_relay_url(void)
 
 uint32_t dm_lan_relay_virtual_mask(void)
 {
-    return LAN_VIRTUAL_MASK;
+    /* 255.255.0.0 as an s_addr value (network-order bytes); computed at
+     * runtime so the byte order is right on any host. */
+    struct in_addr m;
+    if (inet_pton(AF_INET, "255.255.0.0", &m) != 1)
+        return 0;
+    return m.s_addr;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1499,6 +1504,51 @@ int dm_lan_relay_sync_members(lan_member_t *out, int max)
     if (out && n > 0)
         memcpy(out, w.members, sizeof(lan_member_t) * (size_t) n);
     return n;
+}
+
+int dm_lan_relay_members_snapshot(lan_member_t *out, int max)
+{
+    pthread_mutex_lock(&g_mu);
+    if (!g_in_room) {
+        pthread_mutex_unlock(&g_mu);
+        return -1;
+    }
+    int n = g_n_members < max ? g_n_members : max;
+    for (int i = 0; i < n; i++) {
+        memset(&out[i], 0, sizeof(out[i]));
+        snprintf(out[i].username, sizeof(out[i].username), "%s", g_members[i].username);
+        snprintf(out[i].virtual_ip, sizeof(out[i].virtual_ip), "%s", g_members[i].virtual_ip);
+        out[i].is_host = g_members[i].is_host;
+        out[i].online = g_members[i].online;
+        snprintf(out[i].endpoint_host, sizeof(out[i].endpoint_host), "%s", g_members[i].endpoint_host);
+        out[i].endpoint_port = g_members[i].endpoint_port;
+    }
+    pthread_mutex_unlock(&g_mu);
+    return n;
+}
+
+int dm_lan_relay_connect_peer(const char *target_username,
+                              char *endpoint_host, size_t host_cap,
+                              int *endpoint_port, char *mode, size_t mode_cap)
+{
+    char user_esc[128];
+    size_t pos = 0;
+    if (json_esc_append(user_esc, sizeof(user_esc), &pos, target_username) != 0)
+        return -1;
+    char msg[512];
+    int n = snprintf(msg, sizeof(msg), "{\"type\":\"CONNECT\",\"targetUsername\":%s}", user_esc);
+    if (n <= 0 || (size_t) n >= sizeof(msg))
+        return -1;
+    waiter_t w;
+    if (relay_sync_call("CONNECT_OK", msg, LAN_SYNC_TIMEOUT_MS, &w) != 0)
+        return -1;
+    if (endpoint_host)
+        snprintf(endpoint_host, host_cap, "%s", w.target_host);
+    if (endpoint_port)
+        *endpoint_port = w.target_port;
+    if (mode)
+        snprintf(mode, mode_cap, "%s", w.mode);
+    return 0;
 }
 
 int dm_lan_relay_self(lan_member_t *out)

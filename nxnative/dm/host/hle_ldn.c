@@ -1,6 +1,7 @@
 // Local play over a LAN (DM_LAN=1): nifm and nn::ldn as Atmosphère's ldn_mitm makes them, so the game plays "local wireless" with Switches that run ldn_mitm, and with other ports.
 // Offline (the default) nifm reports no network and ldn fails to initialize: the game takes its offline branch, as before.
 #include "hle.h"
+#include "lan_relay.h"
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -21,8 +22,14 @@ static int ldn_trace(void) { static int t = -1; if (t < 0) { const char *e = get
 int dm_lan_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("DM_LAN"); on = e && *e == '1'; if (on) LOG("[lan] local play over the LAN is on (DM_LAN=1)"); } return on; }
 
 // The device's own IPv4 address and subnet mask (network byte order) on the LAN: Wi-Fi (wlan*, Darwin en0) first, else the first other interface that is up, not loopback and
-// can broadcast. 0 when there is none
+// can broadcast. 0 when there is none. With the relay on, the virtual address instead (0 until the room assigns one: the room is joined after Initialize, so ldn_init
+// must not fail on that -- see below)
 int dm_lan_addr(uint32_t *ip, uint32_t *mask) {
+    if (dm_lan_relay_on()) {
+        *ip = dm_lan_relay_virtual_ip();
+        *mask = dm_lan_relay_virtual_mask();
+        return *ip != 0;
+    }
     struct ifaddrs *l, *best = NULL; *ip = *mask = 0;
     if (getifaddrs(&l)) return 0;
     for (struct ifaddrs *i = l; i; i = i->ifa_next) {
@@ -177,9 +184,125 @@ static int lan_recv(lan_sock *s, int dgram, lan_fn fn) {
 }
 
 static void fake_mac(ldn_mac *m) { uint32_t ip = ntohl(g_ip); m->raw[0] = 2; m->raw[1] = 0; memcpy(m->raw + 2, &ip, 4); }
+/* The same fake MAC for any address (not just our own): the station's
+ * synthesized copy of the host must match the host's own node, so the
+ * MAC is derived from the address the same way fake_mac does it. For
+ * 10.114.0.1 that is 02:00:01:00:72:0a (the address bytes reversed, as
+ * fake_mac has always done -- not the octets in order). */
+static void mac_from_ip(ldn_mac *m, uint32_t ip_s_addr) { uint32_t ip = ntohl(ip_s_addr); m->raw[0] = 2; m->raw[1] = 0; memcpy(m->raw + 2, &ip, 4); }
 static void own_node(ldn_node *n, const ldn_userconf *u, int ver) {
     memset(n, 0, sizeof *n); n->ipv4 = ntohl(g_ip); fake_mac(&n->mac); n->connected = 1; n->lc_version = (int16_t)ver;
     memcpy(n->user_name, u->user_name, 32); n->user_name[32] = 0;
+}
+
+/* ---------- relay mode: local synthesis of ldn_info ---------- */
+/* The room code is stashed in id.session so Connect can find the room
+ * again (the relay never sends ldn sessions). Room codes are 6 chars,
+ * A-Z and 0-9. */
+static int g_my_ver;   /* our lc_version, for the node merge below */
+static int relay_room_code_of(const ldn_info *ni, char *out, size_t cap) {
+    const char *s = (const char *)&ni->id.session;
+    int n = 0;
+    while (n < 6 && s[n]) {
+        char c = s[n];
+        if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))) return -1;
+        n++;
+    }
+    if (n != 6) return -1;
+    if (cap < 7) return -1;
+    memcpy(out, s, 6); out[6] = 0;
+    return 0;
+}
+static void relay_synthesize_info(ldn_info *o, const lan_room_t *room, const ldn_filter *f) {
+    /* The network identity comes from the game's own scan filter (the
+     * station already knows what it is looking for); the room code is
+     * stashed in id.session. Nodes other than the host are unknown
+     * until JOIN/SYNC fills them in. The host's advertise data is not
+     * on the relay, so adv_size is 0 (Phase 1 limitation). */
+    memset(o, 0, sizeof *o);
+    if (f->flag & 1) o->id.intent.lc_id = f->id.intent.lc_id;
+    if (f->flag & 32) o->id.intent.scene_id = f->id.intent.scene_id;
+    memcpy(&o->id.session, room->room_code, 6);
+    struct in_addr host_ip;
+    if (inet_pton(AF_INET, "10.114.0.1", &host_ip) != 1) return;
+    mac_from_ip(&o->common.bssid, host_ip.s_addr);
+    o->common.ssid.length = 32;
+    memcpy(o->common.ssid.raw, "12345678123456781234567812345678", 32);
+    o->common.channel = 6; o->common.link_level = 3; o->common.network_type = 2;
+    o->ldn.security_mode = 1;
+    o->ldn.node_count_max = room->max_members > 0 ? room->max_members : LDN_NODES;
+    o->ldn.node_count = room->member_count;
+    for (int i = 0; i < LDN_NODES; i++) o->ldn.nodes[i].node_id = (int8_t)i;
+    ldn_node *h = &o->ldn.nodes[0];
+    h->ipv4 = ntohl(host_ip.s_addr);
+    mac_from_ip(&h->mac, host_ip.s_addr);
+    h->connected = 1; h->lc_version = 0;
+    memcpy(h->user_name, room->host, sizeof(h->user_name) - 1);
+}
+/* Rebuild g_info's nodes from the relay's member snapshot (no network
+ * round trip: the relay thread keeps the snapshot fresh). Called with
+ * g_lmu held. Matches by virtual IP (the relay truncates usernames to
+ * 24 chars, so they cannot be the key); the node id is the last octet
+ * minus 1 (host .1 is node 0). Keeps the lc_version of nodes we already
+ * knew; our own node gets g_my_ver. */
+static void relay_refresh_nodes(void) {
+    lan_member_t members[LDN_NODES];
+    int n = dm_lan_relay_members_snapshot(members, LDN_NODES);
+    if (n < 0) return;
+    ldn_node old[LDN_NODES];
+    memcpy(old, g_info.ldn.nodes, sizeof old);
+    for (int i = 0; i < LDN_NODES; i++) { memset(&g_info.ldn.nodes[i], 0, sizeof(ldn_node)); g_info.ldn.nodes[i].node_id = (int8_t)i; }
+    int count = 0;
+    for (int i = 0; i < n; i++) {
+        struct in_addr a;
+        if (inet_pton(AF_INET, members[i].virtual_ip, &a) != 1) continue;
+        int idx = (int)(ntohl(a.s_addr) & 0xff) - 1;
+        if (idx < 0 || idx >= LDN_NODES) continue;
+        ldn_node *nd = &g_info.ldn.nodes[idx];
+        nd->ipv4 = ntohl(a.s_addr);
+        mac_from_ip(&nd->mac, a.s_addr);
+        nd->connected = members[i].online;
+        memcpy(nd->user_name, members[i].username, sizeof(nd->user_name) - 1);
+        nd->lc_version = 0;
+        if (a.s_addr == g_ip) nd->lc_version = (int16_t)g_my_ver;
+        else for (int j = 0; j < LDN_NODES; j++) if (old[j].ipv4 == nd->ipv4) { nd->lc_version = old[j].lc_version; break; }
+        count += nd->connected;
+    }
+    g_info.ldn.node_count = (uint8_t)count;
+}
+/* Drain the relay's inbound pipe and hand each frame to the socket layer
+ * (hle_socket.c routes it to the game socket bound to the frame's
+ * destination port). Called from lan_worker with g_lmu held. */
+int dm_lan_relay_deliver(uint32_t src_ip, uint32_t dst_ip, uint16_t src_port, uint16_t dst_port, const uint8_t *data, size_t len);
+static void relay_drain_pipe(void) {
+    static uint8_t buf[4096]; static size_t have;
+    int fd = dm_lan_relay_recv_pipe();
+    if (fd < 0) return;
+    for (;;) {
+        if (have < sizeof buf) {
+            ssize_t r = read(fd, buf + have, sizeof buf - have);
+            if (r > 0) have += (size_t)r;
+            else if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
+            else if (r < 0 && errno == EINTR) continue;
+            else break;   /* closed or error: the relay thread owns the pipe */
+        }
+        if (have < 2) break;
+        size_t flen = ((size_t)buf[0] << 8) | buf[1];
+        if (flen < LAN_FRAME_HEADER || flen > LAN_MAX_FRAME || flen > have - 2) {
+            if (flen > have - 2 && flen <= LAN_MAX_FRAME) break;   /* incomplete frame: wait for more */
+            memmove(buf, buf + 1, --have);   /* corrupt length: resync by one byte */
+            continue;
+        }
+        uint8_t frame[LAN_MAX_FRAME];
+        memcpy(frame, buf + 2, flen);
+        memmove(buf, buf + 2 + flen, have - (2 + flen));
+        have -= 2 + flen;
+        uint32_t src_ip, dst_ip; uint16_t src_port, dst_port;
+        const uint8_t *payload = NULL;
+        long plen = dm_lan_frame_decode(frame, flen, &src_ip, &dst_ip, &src_port, &dst_port, &payload);
+        if (plen >= 0 && payload)
+            dm_lan_relay_deliver(src_ip, dst_ip, src_port, dst_port, payload, (size_t)plen);
+    }
 }
 static void node_changes(void) {   // the event fires when a node joined or left (lan_discovery.cpp isNodeStateChanged)
     int ch = 0;
@@ -187,6 +310,7 @@ static void node_changes(void) {   // the event fires when a node joined or left
     if (ch) { LOG("[lan] ldn nodes: %d of %d connected", g_info.ldn.node_count, g_info.ldn.node_count_max); ev_signal(); }
 }
 static void host_sync(void) {   // the host: node slots from the stations, then the NetworkInfo to every connected station
+    if (dm_lan_relay_on()) { relay_refresh_nodes(); node_changes(); return; }   /* no TCP stations in relay mode: the snapshot is the membership */
     int n = 0;
     for (int i = 0; i < LDN_NODES - 1; i++) { ldn_node *nd = &g_info.ldn.nodes[i + 1]; nd->node_id = (int8_t)(i + 1); nd->connected = g_sta[i].status == 2; n += nd->connected; }
     g_info.ldn.node_count = (uint8_t)(n + 1);
@@ -219,15 +343,19 @@ static void on_host(lan_sock *s, int type, const uint8_t *b, int n, const struct
 static void *lan_worker(void *a) {   // ldn_mitm's worker: polls the UDP socket, the TCP socket and the stations
     (void)a; pthread_setname_np(pthread_self(), "ldn-lan");
     while (g_lrun) {
-        struct pollfd p[2 + LDN_NODES - 1]; int np = 0;
+        struct pollfd p[3 + LDN_NODES - 1]; int np = 0, i_udp = -1, i_tcp = -1, i_relay = -1, i_sta = -1;
         pthread_mutex_lock(&g_lmu);
-        p[np++] = (struct pollfd){g_udp.fd, POLLIN, 0}; p[np++] = (struct pollfd){g_tcp.fd, POLLIN, 0};
+        i_udp = np; p[np++] = (struct pollfd){g_udp.fd, POLLIN, 0}; i_tcp = np; p[np++] = (struct pollfd){g_tcp.fd, POLLIN, 0};
+        int relay_pipe = dm_lan_relay_on() ? dm_lan_relay_recv_pipe() : -1;
+        if (relay_pipe >= 0) { i_relay = np; p[np++] = (struct pollfd){relay_pipe, POLLIN, 0}; }
+        i_sta = np;
         for (int i = 0; i < LDN_NODES - 1; i++) p[np++] = (struct pollfd){g_sta[i].status ? g_sta[i].s.fd : -1, POLLIN, 0};
         pthread_mutex_unlock(&g_lmu);
         if (poll(p, np, 100) <= 0) continue;
         pthread_mutex_lock(&g_lmu);
-        if (p[0].revents && g_udp.fd == p[0].fd) lan_recv(&g_udp, 1, on_udp);
-        if (p[1].revents && g_tcp.fd == p[1].fd) {
+        if (p[i_udp].revents && g_udp.fd == p[i_udp].fd) lan_recv(&g_udp, 1, on_udp);
+        if (i_relay >= 0 && p[i_relay].revents) relay_drain_pipe();   /* frames from the relay -> the game sockets */
+        if (p[i_tcp].revents && g_tcp.fd == p[i_tcp].fd) {
             if (g_state == ST_AP_CREATED) {   // a station connects
                 int c = accept(g_tcp.fd, NULL, NULL), k = 0;
                 while (c >= 0 && k < LDN_NODES - 1 && g_sta[k].status) k++;
@@ -240,9 +368,9 @@ static void *lan_worker(void *a) {   // ldn_mitm's worker: polls the UDP socket,
                 }
             }
         }
-        for (int i = 0; i < LDN_NODES - 1; i++) if (g_sta[i].status && p[2 + i].revents && g_sta[i].s.fd == p[2 + i].fd) {
+        for (int i = 0; i < LDN_NODES - 1; i++) if (g_sta[i].status && p[i_sta + i].revents && g_sta[i].s.fd == p[i_sta + i].fd) {
             g_cur_sta = &g_sta[i];
-            if (p[2 + i].revents & (POLLERR | POLLHUP) || lan_recv(&g_sta[i].s, 0, on_station) < 0) {
+            if (p[i_sta + i].revents & (POLLERR | POLLHUP) || lan_recv(&g_sta[i].s, 0, on_station) < 0) {
                 LOG("[lan] node %d left", i + 1); sock_close(&g_sta[i].s); g_sta[i].status = 0; host_sync();
             }
         }
@@ -267,6 +395,19 @@ static int lan_listen_on(int type) {   // a socket of this type bound to port 11
 static Result ldn_init(void) {
     if (!dm_lan_on()) return RES_FAIL;
     if (g_inited) return RES_OK;
+    if (dm_lan_relay_on()) {
+        /* Remote play: no LAN address yet (it arrives with CREATE/JOIN),
+         * no UDP socket and no TCP listener -- the relay carries it all.
+         * The relay start waits for the first connect attempt to resolve
+         * (up to 15 s when the relay is unreachable); that is the price
+         * of relay mode, and without the relay there is no remote play. */
+        g_ip = 0; g_mask = dm_lan_relay_virtual_mask();
+        if (dm_lan_relay_start() != 0) { LOG("[RED] [lan] the relay did not come up, remote play is unavailable"); return RES_FAIL; }
+        memset(&g_info, 0, sizeof g_info); stations_reset(); g_reason = 0;
+        g_lrun = 1; if (pthread_create(&g_lthr, NULL, lan_worker, NULL)) { g_lrun = 0; dm_lan_relay_stop(); return RES_FAIL; }
+        g_inited = 1; LOG("[lan] ldn initialized over the relay (%s)", dm_lan_relay_url());
+        set_state(ST_INIT); return RES_OK;
+    }
     if (!dm_lan_addr(&g_ip, &g_mask)) { LOG("[RED] [lan] ldn: the device has no LAN address (Wi-Fi off?): local play is unavailable"); return RES_FAIL; }
     g_udp.fd = lan_listen_on(SOCK_DGRAM); if (g_udp.fd < 0) return RES_FAIL;
     memset(&g_info, 0, sizeof g_info); stations_reset(); g_reason = 0;
@@ -279,6 +420,7 @@ HLE_FORCE("_ZN2nn3ldn8FinalizeEv", LDN_WHY, void, h_ldn_Fini, void) {
     pthread_mutex_lock(&g_lmu); int run = g_inited; g_lrun = 0; pthread_mutex_unlock(&g_lmu);
     if (!run) return;
     pthread_join(g_lthr, NULL);
+    if (dm_lan_relay_on()) dm_lan_relay_stop();   /* after the worker: it drains the relay pipe */
     pthread_mutex_lock(&g_lmu); sock_close(&g_udp); sock_close(&g_tcp); stations_reset(); g_inited = 0; set_state(ST_NONE); pthread_mutex_unlock(&g_lmu);
 }
 HLE_FORCE("_ZN2nn3ldn8GetStateEv", LDN_WHY, int, h_ldn_State, void) { static int last = -1; if (last != g_state) LT("ldn GetState -> %d", (int)g_state); last = g_state; return g_state; }
@@ -288,28 +430,39 @@ HLE_FORCE("_ZN2nn3ldn22AttachStateChangeEventEPNS_2os15SystemEventTypeE", "local
 static Result ldn_reopen(int to) {   // Open/CloseAccessPoint, Open/CloseStation: drop the network, go to the new state
     if (g_state == ST_NONE) return R_LDN_STATE;
     if (to == ST_AP || to == ST_STA) g_reason = 0;
+    if (dm_lan_relay_on()) dm_lan_relay_leave();   /* leaving the network leaves the room (no-op when not in one) */
     sock_close(&g_tcp); stations_reset(); set_state(to); return RES_OK;
 }
 HLE_FORCE("_ZN2nn3ldn15OpenAccessPointEv", LDN_WHY, Result, h_ldn_OpenAp, void) { LOCKED(ldn_reopen(ST_AP)); }
 HLE_FORCE("_ZN2nn3ldn16CloseAccessPointEv", LDN_WHY, Result, h_ldn_CloseAp, void) { LOCKED(ldn_reopen(ST_INIT)); }
 HLE_FORCE("_ZN2nn3ldn11OpenStationEv", LDN_WHY, Result, h_ldn_OpenSta, void) { LOCKED(ldn_reopen(ST_STA)); }
 HLE_FORCE("_ZN2nn3ldn12CloseStationEv", LDN_WHY, Result, h_ldn_CloseSta, void) { LOCKED(ldn_reopen(ST_INIT)); }
-static Result ldn_disc(void) { if (g_state != ST_STA && g_state != ST_STA_CONNECTED) return R_LDN_STATE; sock_close(&g_tcp); set_state(ST_STA); return RES_OK; }
+static Result ldn_disc(void) { if (g_state != ST_STA && g_state != ST_STA_CONNECTED) return R_LDN_STATE; if (dm_lan_relay_on()) dm_lan_relay_leave(); sock_close(&g_tcp); set_state(ST_STA); return RES_OK; }
 HLE_FORCE("_ZN2nn3ldn10DisconnectEv", LDN_WHY, Result, h_ldn_Disc, void) { LOCKED(ldn_disc()); }
-static Result ldn_destroy(void) { if (g_state != ST_AP && g_state != ST_AP_CREATED) return R_LDN_STATE; sock_close(&g_tcp); stations_reset(); set_state(ST_AP); return RES_OK; }
+static Result ldn_destroy(void) { if (g_state != ST_AP && g_state != ST_AP_CREATED) return R_LDN_STATE; if (dm_lan_relay_on()) dm_lan_relay_leave(); sock_close(&g_tcp); stations_reset(); set_state(ST_AP); return RES_OK; }
 HLE_FORCE("_ZN2nn3ldn14DestroyNetworkEv", LDN_WHY, Result, h_ldn_Destroy, void) { LOCKED(ldn_destroy()); }
 
-// Scan: broadcast, then one second of answers, filtered as lan_discovery.cpp scan() does
+// Scan: broadcast, then one second of answers, filtered as lan_discovery.cpp scan() does.
+// In relay mode the rooms come from the relay and each room's ldn_info is synthesized locally (no broadcast, no wait)
 static Result ldn_scan(ldn_info *out, int *count, int max, const ldn_filter *f) {
     if (count) *count = 0;
     if (g_state == ST_NONE) return R_LDN_STATE;
-    pthread_mutex_lock(&g_lmu); g_nscan = 0;
-    struct sockaddr_in b = {.sin_family = AF_INET, .sin_port = htons(LDN_PORT), .sin_addr.s_addr = g_ip | ~g_mask};
-    int r = lan_send(&g_udp, PK_SCAN, NULL, 0, &b);
-    pthread_mutex_unlock(&g_lmu);
-    if (r < 0) { LOG("[RED] [lan] scan broadcast failed: %s", strerror(errno)); return R_MITM(20); }
-    dm_guest_sleep_ns(1000000000ll);
-    pthread_mutex_lock(&g_lmu);
+    if (dm_lan_relay_on()) {
+        lan_room_t rooms[LDN_SCAN_MAX];
+        int n = dm_lan_relay_scan(rooms, LDN_SCAN_MAX);
+        if (n < 0) { LOG("[RED] [lan] relay scan failed"); return R_MITM(20); }
+        pthread_mutex_lock(&g_lmu); g_nscan = 0;
+        for (int i = 0; i < n && g_nscan < LDN_SCAN_MAX; i++)
+            relay_synthesize_info(&g_scan[g_nscan++], &rooms[i], f);
+    } else {
+        pthread_mutex_lock(&g_lmu); g_nscan = 0;
+        struct sockaddr_in b = {.sin_family = AF_INET, .sin_port = htons(LDN_PORT), .sin_addr.s_addr = g_ip | ~g_mask};
+        int r = lan_send(&g_udp, PK_SCAN, NULL, 0, &b);
+        pthread_mutex_unlock(&g_lmu);
+        if (r < 0) { LOG("[RED] [lan] scan broadcast failed: %s", strerror(errno)); return R_MITM(20); }
+        dm_guest_sleep_ns(1000000000ll);
+        pthread_mutex_lock(&g_lmu);
+    }
     int k = 0;
     for (int i = 0; i < g_nscan && k < max; i++) {
         const ldn_info *in = &g_scan[i]; int ok = 1;
@@ -332,10 +485,12 @@ HLE_FORCE_BIG("_ZN2nn3ldn11ScanPrivateEPNS0_11NetworkInfoEPiiRKNS0_10ScanFilterE
     (void)ch; if (!dm_lan_on()) { if (n) *n = 0; return RES_FAIL; } return ldn_scan(out, n, max, f);
 }
 
-// CreateNetwork: the TCP listener, then this device as node 0 (lan_discovery.cpp createNetwork); a private network keeps the session ID it is given
+// CreateNetwork: the TCP listener, then this device as node 0 (lan_discovery.cpp createNetwork); a private network keeps the session ID it is given.
+// In relay mode there is no listener: the room is the listener, and the virtual address only arrives with CREATE, so our node and BSSID are rebuilt after it
 static Result ldn_create(const ldn_netconf *nc, const ldn_secconf *sc, const ldn_userconf *uc, const ldn_session *sid) {
     if (g_state != ST_AP) return R_LDN_STATE;
-    sock_close(&g_tcp); g_tcp.fd = lan_listen_on(SOCK_STREAM); if (g_tcp.fd < 0) return R_MITM(7);
+    sock_close(&g_tcp);
+    if (!dm_lan_relay_on()) { g_tcp.fd = lan_listen_on(SOCK_STREAM); if (g_tcp.fd < 0) return R_MITM(7); }
     uint16_t adv = g_info.ldn.adv_size; uint8_t advd[LDN_ADV_MAX]; memcpy(advd, g_info.ldn.adv, sizeof advd);   // SetAdvertiseData may come first
     memset(&g_info, 0, sizeof g_info); g_info.ldn.adv_size = adv; memcpy(g_info.ldn.adv, advd, sizeof advd);
     fake_mac(&g_info.common.bssid); g_info.common.link_level = 3; g_info.common.network_type = 2;
@@ -350,6 +505,18 @@ static Result ldn_create(const ldn_netconf *nc, const ldn_secconf *sc, const ldn
     if (sid) g_info.id.session = *sid; else arc4random_buf(&g_info.id.session, sizeof g_info.id.session);
     g_info.id.intent = nc->intent;
     own_node(&g_info.ldn.nodes[0], uc, nc->lc_version);
+    g_my_ver = nc->lc_version;
+    if (dm_lan_relay_on()) {
+        /* The room password is the LDN passphrase (Appendix C.3); an empty
+         * passphrase falls back to DM_LAN_RELAY_PASSWORD inside the relay client. */
+        char pass[65] = "";
+        if (sc->passphrase_size > 0) { int n = sc->passphrase_size < 64 ? sc->passphrase_size : 64; memcpy(pass, sc->passphrase, n); pass[n] = 0; }
+        char code[8] = "";
+        if (dm_lan_relay_create(uc->user_name, pass[0] ? pass : NULL, NULL, code) != 0) return R_MITM(7);
+        g_ip = dm_lan_relay_virtual_ip(); g_mask = dm_lan_relay_virtual_mask();
+        fake_mac(&g_info.common.bssid);
+        own_node(&g_info.ldn.nodes[0], uc, nc->lc_version);
+    }
     memset(g_last_conn, 0, sizeof g_last_conn);
     set_state(ST_AP_CREATED); host_sync();
     LOG("[lan] network created: local communication ID %016llx scene %u, %d nodes at most", (unsigned long long)nc->intent.lc_id, nc->intent.scene_id, nc->node_count_max);
@@ -362,11 +529,37 @@ HLE_FORCE_BIG("_ZN2nn3ldn20CreateNetworkPrivateERKNS0_13NetworkConfigERKNS0_14Se
           Result, h_ldn_CreateP, const void *a, const void *b, const void *c, const void *d, int n, const void *e) {
     (void)n; (void)e; if (!dm_lan_on()) return RES_FAIL; LOCKED(ldn_create(a, b, d, &((const ldn_secparam *)c)->session));
 }
-// Connect: TCP to node 0's address, our NodeInfo, then up to 3 seconds for the host's SyncNetwork (ldn_mitm waits one second and returns success either way)
-static Result ldn_connect(const ldn_info *ni, const ldn_userconf *uc, int ver) {
+// Connect: TCP to node 0's address, our NodeInfo, then up to 3 seconds for the host's SyncNetwork (ldn_mitm waits one second and returns success either way).
+// In relay mode: JOIN the room this network was scanned from (the room code is stashed in id.session), then take the member list as the network state.
+// No TCP to the host, no SyncNetwork packet: the relay's JOIN_OK/SYNC carry the same membership. The room password is the LDN passphrase.
+static Result ldn_connect(const ldn_info *ni, const ldn_secconf *sc, const ldn_userconf *uc, int ver) {
     pthread_mutex_lock(&g_lmu);
     if (g_state != ST_STA) { pthread_mutex_unlock(&g_lmu); return R_LDN_STATE; }
     if (!ni->ldn.node_count) { pthread_mutex_unlock(&g_lmu); return R_MITM(30); }
+    if (dm_lan_relay_on()) {
+        char code[8] = "";
+        if (relay_room_code_of(ni, code, sizeof(code)) != 0) { pthread_mutex_unlock(&g_lmu); LOG("[RED] [lan] connect: the scanned network carries no room code, not a relay network"); return R_MITM(30); }
+        pthread_mutex_unlock(&g_lmu);
+        char pass[65] = "";
+        if (sc && sc->passphrase_size > 0) { int n = sc->passphrase_size < 64 ? sc->passphrase_size : 64; memcpy(pass, sc->passphrase, n); pass[n] = 0; }
+        if (dm_lan_relay_join(code, uc->user_name, pass[0] ? pass : NULL) != 0) { LOG("[RED] [lan] join room %s failed", code); return R_MITM(31); }
+        /* Best effort: nudge the host with our endpoint so the punch can
+         * start (B-line). The relay path works regardless. */
+        char ep_host[65] = ""; int ep_port = 0; char mode[8] = "";
+        if (dm_lan_relay_connect_peer(ni->ldn.nodes[0].user_name, ep_host, sizeof(ep_host), &ep_port, mode, sizeof(mode)) == 0)
+            LOG("[lan] connect to %s: mode %s, peer endpoint %s:%d", ni->ldn.nodes[0].user_name, mode, ep_host, ep_port);
+        pthread_mutex_lock(&g_lmu);
+        g_ip = dm_lan_relay_virtual_ip(); g_mask = dm_lan_relay_virtual_mask();
+        g_my_ver = ver;
+        g_info = *ni;   /* identity (intent/session/ssid) from the scan */
+        relay_refresh_nodes();   /* nodes from the relay member list */
+        memset(g_last_conn, 0, sizeof g_last_conn);
+        set_state(ST_STA_CONNECTED);
+        node_changes();
+        pthread_mutex_unlock(&g_lmu);
+        LOG("[lan] connected to the relay room %s", code);
+        return RES_OK;
+    }
     struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(LDN_PORT), .sin_addr.s_addr = htonl(ni->ldn.nodes[0].ipv4)};
     sock_close(&g_tcp); g_reason = 0;
     pthread_mutex_unlock(&g_lmu);
@@ -387,18 +580,20 @@ static Result ldn_connect(const ldn_info *ni, const ldn_userconf *uc, int ver) {
     return RES_OK;
 }
 HLE_FORCE_BIG("_ZN2nn3ldn7ConnectERKNS0_11NetworkInfoERKNS0_14SecurityConfigERKNS0_10UserConfigEiNS0_13ConnectOptionE", LDN_WHY, Result, h_ldn_Connect,
-          const void *a, const void *b, const void *c, int v, int o) { (void)b; (void)o; return dm_lan_on() ? ldn_connect(a, c, v) : RES_FAIL; }
-// ConnectPrivate names the network by its session ID: a scan finds its host first (ldn_mitm does not implement it)
+          const void *a, const void *b, const void *c, int v, int o) { (void)o; return dm_lan_on() ? ldn_connect(a, b, c, v) : RES_FAIL; }
+// ConnectPrivate names the network by its session ID: a scan finds its host first (ldn_mitm does not implement it).
+// In relay mode the scan can find it when the session came from a previous scan (the room code is stashed in id.session);
+// a session the station got any other way cannot be matched, because the relay never publishes the host's session
 HLE_FORCE_BIG("_ZN2nn3ldn14ConnectPrivateERKNS0_13NetworkConfigERKNS0_14SecurityConfigERKNS0_17SecurityParameterERKNS0_10UserConfigEiNS0_13ConnectOptionE", LDN_WHY,
           Result, h_ldn_ConnectP, const void *a, const void *b, const void *c, const void *d, int v, int o) {
-    (void)b; (void)o; if (!dm_lan_on()) return RES_FAIL;
+    (void)o; if (!dm_lan_on()) return RES_FAIL;
     static ldn_info found; static ldn_filter f; memset(&f, 0, sizeof f);
     f.id.intent = ((const ldn_netconf *)a)->intent; f.id.session = ((const ldn_secparam *)c)->session; f.flag = 1 | 2 | 32;
     int n = 0; Result r = ldn_scan(&found, &n, 1, &f);
     if (r || !n) { LOG("[RED] [lan] ConnectPrivate: the network was not found"); return r ? r : R_MITM(30); }
-    return ldn_connect(&found, d, v);
+    return ldn_connect(&found, b, d, v);
 }
-static Result ldn_netinfo(ldn_info *o) { if (g_state != ST_AP_CREATED && g_state != ST_STA_CONNECTED) return R_LDN_STATE; *o = g_info; return RES_OK; }
+static Result ldn_netinfo(ldn_info *o) { if (g_state != ST_AP_CREATED && g_state != ST_STA_CONNECTED) return R_LDN_STATE; if (dm_lan_relay_on()) relay_refresh_nodes(); *o = g_info; return RES_OK; }
 HLE_FORCE("_ZN2nn3ldn14GetNetworkInfoEPNS0_11NetworkInfoE", LDN_WHY, Result, h_ldn_NetInfo, void *o) {
     if (!dm_lan_on()) return RES_FAIL;
     pthread_mutex_lock(&g_lmu); Result r = ldn_netinfo(o); pthread_mutex_unlock(&g_lmu); LT("ldn GetNetworkInfo -> %#x (state %d, %d nodes)", r, (int)g_state, g_info.ldn.node_count); return r;

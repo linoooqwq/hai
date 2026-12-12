@@ -138,6 +138,22 @@ static int run_guest(const char *code)
     printf("[lan_relay_test] guest: host is %s\n", host_ip);
     fflush(stdout);
 
+    /* The two functions hle_ldn.c's Connect path uses: the cached
+     * snapshot (no round trip) and the CONNECT call that nudges the
+     * host with our endpoint so the punch can start. */
+    n = dm_lan_relay_members_snapshot(members, LAN_MAX_MEMBERS);
+    if (n != 2) {
+        fprintf(stderr, "[lan_relay_test] guest: snapshot members = %d, want 2\n", n);
+        return 1;
+    }
+    char ep_host[65] = ""; int ep_port = 0; char mode[8] = "";
+    if (dm_lan_relay_connect_peer("Host", ep_host, sizeof(ep_host), &ep_port, mode, sizeof(mode)) != 0) {
+        fprintf(stderr, "[lan_relay_test] guest: connect_peer failed\n");
+        return 1;
+    }
+    printf("[lan_relay_test] guest: connect to Host: mode %s, endpoint %s:%d\n", mode, ep_host, ep_port);
+    fflush(stdout);
+
     struct in_addr src_a, dst_a;
     if (inet_pton(AF_INET, self.virtual_ip, &src_a) != 1 ||
         inet_pton(AF_INET, host_ip, &dst_a) != 1) {

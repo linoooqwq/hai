@@ -44,10 +44,10 @@ extern "C" {
 #define LAN_MAX_UDP_PAYLOAD 76
 #define LAN_MAX_FRAME (LAN_FRAME_HEADER + LAN_MAX_UDP_PAYLOAD)
 
-/* Virtual network (Appendix C.1): 10.114.0.0/16, host is always .1. */
-#define LAN_VIRTUAL_MASK 0xffff0000u /* 255.255.0.0, network byte order */
-#define LAN_VIRTUAL_HOST_IP 0x0100720au /* 10.114.0.1, network byte order */
-#define LAN_VIRTUAL_BROADCAST_IP 0xffff720au /* 10.114.255.255, network byte order */
+/* Virtual network (Appendix C.1): 10.114.0.0/16, host is always .1.
+ * Addresses are compared as s_addr values (network-order bytes); use
+ * htonl() on the dotted-quad value or inet_pton() to build them, never
+ * a bare hex literal (0xffff0000 is the wrong byte order here). */
 #define LAN_MAX_MEMBERS 8
 #define LAN_MAX_ROOMS 16
 
@@ -212,6 +212,18 @@ int dm_lan_relay_report_endpoint(const char *host, int port, const char *nat_typ
 /* Report a punch outcome to the peer through the relay. ok=1 sends
  * PUNCH_OK (with the measured RTT), ok=0 sends PUNCH_FAIL. */
 int dm_lan_relay_punch_result(const char *peer_ip, int ok, int rtt_ms);
+/* Ask the relay for a full snapshot of the current room (CONNECT_OK).
+ * target_username is the peer to connect to (usually the host). On
+ * success fills endpoint_host/port ("" / 0 when the peer reported none)
+ * and mode ("p2p" or "relay"). Best effort: a failure leaves the relay
+ * path in place. Returns 0 on success, -1 on error. */
+int dm_lan_relay_connect_peer(const char *target_username,
+                              char *endpoint_host, size_t host_cap,
+                              int *endpoint_port, char *mode, size_t mode_cap);
+/* The member list as the relay thread last saw it (no network round
+ * trip). Fills at most max members, returns the count or -1 when not
+ * in a room. hle_ldn.c rebuilds its nodes from this snapshot. */
+int dm_lan_relay_members_snapshot(lan_member_t *out, int max);
 
 #ifdef __cplusplus
 }
