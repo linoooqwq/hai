@@ -64,6 +64,7 @@ DM_LAN_RELAY_PASSWORD	str		profile	start	lan_relay.c	remote play: the room passw
 DM_LAN_RELAY_ROOM	str		profile	start	lan_relay.c	remote play: the 6-character room code to join (empty = create a room)
 DM_LAN_RELAY_URL	str	wss://mika.go.altare.global/nx2a-lan	profile	start	lan_relay.c	remote play: the relay WebSocket URL
 DM_LAN_REMOTE	bool	0	profile	start	lan_android.c hle_ldn.c lan_relay.c	remote play over the relay (needs DM_LAN=1): 1 = on
+DM_LAN_P2P	bool	1	profile	start	lan_relay.c	remote play: try UDP hole punching for a direct path (1 = on, 0 = relay only)
 DM_LAN_TRACE	str		debug	start	hle_ldn.c hle_socket.c	with `DM_LAN=1`: every `nn::socket` call (addresses, flags, result, errno) and every `nn::ldn` / `nn::nifm` query with its result, as `[lan]` lines
 DM_LINK_VTICK	str		debug,ios	?	nvn_mtl.m	
 DM_LOADHASH	str		debug	?	loader.c	

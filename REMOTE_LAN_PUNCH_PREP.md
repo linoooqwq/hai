@@ -1,5 +1,14 @@
 # Remote LAN B-line: prep for the 9 host changes (hole punching + LDN/socket wiring)
 
+> Update 2026-12-13: A-line landed the 9 changes in `65dee41c` (merged into
+> this branch as `2068ea05`), so the table below is now the record of what
+> A-line did, not a to-do list. The punch wiring on top of it is done too:
+> `stun_detect_on_fd()` (STUN on the shared P2P socket) plus the P2P
+> functions in `lan_relay.c` (`dm_lan_p2p_start` / `dm_lan_p2p_send_udp` /
+> `dm_lan_p2p_on_packet`, STUN helper thread, relay-thread P2P socket poll
+> and punch tick, `DM_LAN_P2P` switch). What is left is live verification
+> on real devices (see "Verification" at the end).
+>
 > Status: STUN done (`104757ae`), punch state machine done (this branch),
 > `lan_relay.c` not landed yet (A-line, branch `lan/ws-client`, `ws_client.c`
 > at `b27d6733`). Nothing below is wired in yet: the 9 changes below all call
@@ -88,3 +97,24 @@ on relay mode, and relay mode implies `DM_LAN=1`.
 3. **LDN control synthesis.** Decided (2026-12-13): `lan_relay.c`
    synthesizes `ldn_info` locally from room members; the relay is not
    changed. Points 3–6 above assume that.
+
+## Verification (2026-12-13, this VM)
+
+- `gcc -Wall -Wextra`: `lan_relay.c`, `stun_client.c`, `punch_client.c`,
+  `hle_socket.c` compile with zero warnings. `hle_ldn.c` compiles to
+  assembly with no new warnings (only the pre-existing misleading-
+  indentation notes); the x86 assembler rejects its `HLE_FORCE_BIG` adrp
+  sequence, which is expected -- that file only assembles for ARM (the
+  base commit fails the same way). The `dm_lan_p2p_start` call is present
+  in the emitted assembly.
+- Unit tests: `punch_test` 20/20 pass, `stun_test` builds (live STUN
+  cannot run here: the sandbox blocks all UDP `sendto`).
+- End-to-end against the local test relay (`ws-echo/relay_test_server.js`
+  on `wss://127.0.0.1:8446/nx2a-lan`, `lan_relay_test` host + guest):
+  room created, guest joined, 16-byte frame `10.114.0.2:12345` ->
+  `10.114.0.1:12345` delivered byte-for-byte, both processes exit 0.
+  On both ends STUN fails fast (`no STUN response`) and the log says
+  `hole punching unavailable (STUN failed); staying on the relay` -- the
+  relay fallback works. The live punch (two real NATs, `PUNCH_OK`,
+  direct frames) still needs two devices on two home Wi-Fis and cannot
+  be verified on this VM.

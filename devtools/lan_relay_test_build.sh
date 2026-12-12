@@ -13,6 +13,8 @@ gcc -O2 -w -DMBEDTLS_CONFIG_FILE='"mbedtls_nx2a.h"' \
   "$ROOT/devtools/lan_relay_test.c" \
   "$DM/host/lan_relay.c" \
   "$DM/host/ws_client.c" \
+  "$DM/host/stun_client.c" \
+  "$DM/host/punch_client.c" \
   "$DM"/third_party/mbedtls/library/*.c \
   -o "$OUT/lan_relay_test" -lm -lpthread
 echo "built $OUT/lan_relay_test"
