@@ -209,21 +209,17 @@ static enum stun_nat_type stun_classify(const struct stun_addr *a, const struct 
     return STUN_NAT_FULL_CONE;
 }
 
-int stun_detect_servers(struct stun_info *out, int timeout_ms, const char *host_a, const char *host_b) {
-    memset(out, 0, sizeof *out);
-    out->nat_type = STUN_NAT_UNKNOWN;
-    out->last_update_time = time(NULL);
-    if (timeout_ms <= 0) timeout_ms = 5000;
-
+// The probe itself: query both servers on fd (one socket, so both see the
+// same source port) and classify the NAT type. The caller owns fd and
+// decides whether to close it; out must already be zeroed with nat_type
+// UNKNOWN and last_update_time set.
+static int stun_detect_impl(int fd, struct stun_info *out, int timeout_ms,
+                            const char *host_a, const char *host_b) {
     struct sockaddr_in srv_a, srv_b;
     int have_a = resolve_stun(host_a, &srv_a);
     int have_b = resolve_stun(host_b, &srv_b);
     if (!have_a && !have_b) return -1;
 
-    // One socket for both queries, so both servers see the same source port
-    // and the mapped addresses are comparable (see the file header).
-    int fd = socket(AF_INET, SOCK_DGRAM, 0);
-    if (fd < 0) return -1;
     struct sockaddr_in me;
     socklen_t ml = sizeof me;
     struct stun_addr local = { 0, 0 };
@@ -241,7 +237,6 @@ int stun_detect_servers(struct stun_info *out, int timeout_ms, const char *host_
         local.ip = me.sin_addr.s_addr;
         local.port = ntohs(me.sin_port);
     }
-    close(fd);
 
     if (!qa && !qb) {
         out->nat_type = STUN_NAT_UNKNOWN;
@@ -264,6 +259,32 @@ int stun_detect_servers(struct stun_info *out, int timeout_ms, const char *host_
     fprintf(stderr, "[lan] stun: nat type %s, public %s:%u (one server answered)\n",
             stun_nat_type_name(out->nat_type), out->public_ip_str, out->public_port);
     return -1;
+}
+
+int stun_detect_servers(struct stun_info *out, int timeout_ms, const char *host_a, const char *host_b) {
+    memset(out, 0, sizeof *out);
+    out->nat_type = STUN_NAT_UNKNOWN;
+    out->last_update_time = time(NULL);
+    if (timeout_ms <= 0) timeout_ms = 5000;
+
+    // One socket for both queries, so both servers see the same source port
+    // and the mapped addresses are comparable (see the file header).
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return -1;
+    int r = stun_detect_impl(fd, out, timeout_ms, host_a, host_b);
+    close(fd);
+    return r;
+}
+
+// Probe on a caller-owned socket: same two-server query and classification,
+// but the socket stays open for the caller (hole punching reuses it).
+int stun_detect_on_fd(int fd, struct stun_info *out, int timeout_ms) {
+    if (fd < 0) return -1;
+    memset(out, 0, sizeof *out);
+    out->nat_type = STUN_NAT_UNKNOWN;
+    out->last_update_time = time(NULL);
+    if (timeout_ms <= 0) timeout_ms = 5000;
+    return stun_detect_impl(fd, out, timeout_ms, STUN_HOST_A, STUN_HOST_B);
 }
 
 int stun_detect(struct stun_info *out, int timeout_ms) {

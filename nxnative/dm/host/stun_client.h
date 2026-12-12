@@ -47,3 +47,11 @@ int stun_detect(struct stun_info *out, int timeout_ms);
 // devtools/stun_test.c to run the probe against local fake STUN servers; production
 // callers use stun_detect() and the Google servers.
 int stun_detect_servers(struct stun_info *out, int timeout_ms, const char *host_a, const char *host_b);
+
+// Same probe, but on a caller-owned UDP socket (which the caller keeps using
+// afterwards). The socket must already exist (bound or not); it is NOT closed
+// here. This is what the hole-punch layer uses: the STUN probe, the punch
+// packets and the direct game frames must all leave from the same local port,
+// or the router hands them different public mappings. timeout_ms is the total
+// budget for the whole probe.
+int stun_detect_on_fd(int fd, struct stun_info *out, int timeout_ms);
