@@ -212,7 +212,18 @@
 
 ---
 
-## 15. 自检清单（Self-verification checklist）
+## 16. 运行记录（Run record）
+
+### 16.1 VM Linux-native 验证（2026-12-13，主智能体直接执行）
+
+- 环境：VM x86-64，无 NDK/adb；gcc 13.3 原生编译 MbedTLS 3.6.2（裁剪 config）+ `ws_test.c` 一次通过（`devtools/ws_test_build.sh`）。
+- 发现 1：VM 出站代理拦截直连 TCP（`other_tcp` 为 Deny），直连 `wss://echo.websocket.org` 时代理回 plain-text 导致 `-0x7200 invalid SSL record`；这不是代码问题，是 VM 网络限制。改走本地方案。
+- 发现 2：自签证书的本地 WSS 服务器会被系统 CA 校验拒绝（`-0x2700`，符合预期）；`ws_test` 新增 `--insecure` 测试开关（显式开启才跳过校验，默认仍校验），用于本地自签服务器。
+- 本地 WSS echo（Node `ws`，`wss://127.0.0.1:8443/`，自签证书 + `--insecure`）：76 字节与 1152 字节逐字节回显，TLS 握手 5 ms，RTT 42–43 ms，退出码 0。**通过。**
+- 分片重组专项（Python 裸 WSS 服务器，`wss://127.0.0.1:8444/`，每条 echo 拆成两个 fragment 发回）：76 与 1152 字节均逐字节回显，退出码 0。**通过。**
+- 待做（真机）：NDK arm64 交叉编译 + adb 推真机，对公网 `wss://echo.websocket.org` 跑同一验收（握手 <500 ms、RTT <100 ms）。
+
+### 16.2 自检清单（Self-verification checklist）
 
 编写完本文档后，确认：
 
