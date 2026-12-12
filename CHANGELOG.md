@@ -8,6 +8,27 @@ players on the released version are not pushed onto an alpha.
 
 The release page has the APK and the full notes: <https://github.com/zFitness/nx2androidX/releases>.
 
+## v0.4.1-alpha04 - 2026-12-12
+
+### The app (the APK)
+
+#### Fixed
+
+- The in-app AI can now send screenshots to the virtual `auto` and
+  `auto-vision` models of a unified free-quota gateway. The gateway
+  switches image requests to its vision chain server-side, but pi's
+  catalog does not know these virtual ids and stripped the pictures;
+  both ids are on the vision allowlist now.
+
+### The game profiles (the package the player imports)
+
+No game changed in this release's package, so a re-import buys nothing:
+keep the one you have.
+
+### Community ports
+
+- No new community ports in this release.
+
 ## v0.4.1-alpha02 - 2026-11-24
 
 ### The app (the APK)
