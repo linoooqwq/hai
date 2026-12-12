@@ -185,11 +185,11 @@ typedef enum {
 } lan_p2p_state_t;
 
 /* Start the punch attempt toward peer_ip (a virtual IP, e.g. 10.114.0.1).
- * Runs the STUN probe, reports our endpoint, and returns immediately;
- * the punch itself proceeds in the background. Returns 0 when the attempt
- * started, -1 when P2P is unavailable (no STUN client yet: the caller must
- * keep using the relay). First version: the STUN client lives in the
- * B-line branch, so this returns -1 until B-line wires it in. */
+ * Arms the attempt and returns immediately: the STUN probe runs in a
+ * helper thread, our endpoint is reported to the room, and the punch
+ * starts once the peer's endpoint is known. Returns 0 when the attempt
+ * is armed, -1 when P2P is unavailable (DM_LAN_P2P=0, no socket, or not
+ * connected: the caller keeps using the relay). */
 int dm_lan_p2p_start(const char *peer_ip);
 /* Current punch state for peer_ip. */
 lan_p2p_state_t dm_lan_p2p_state(const char *peer_ip);
