@@ -1,4 +1,4 @@
-# kind: evidence  MEGAMAN BATTLE NETWORK LEGACY COLLECTION Vol.1 shaders (provisional profile) (GLSLC in RomFS + main) → control section + code area keys (dm/gfx/tools/shader_split.py)
+# kind: evidence  Mega Man Battle Network Legacy Collection Vol. 1 shaders: the 30 BNSH files in RomFS/data (GLSLC in RomFS + main) → control section + code area keys (dm/gfx/tools/shader_split.py)
 # column 5 records where each key first appears; this game has no PC version to pair with
 package	index	stage	dm_ctl_sha16	source
 ps_data.bin	0	pixel	f83d76223e66fdd0	/data/ps_bgs_rtc.bnsh#GLSLC@0x0

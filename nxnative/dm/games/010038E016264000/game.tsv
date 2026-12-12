@@ -1,3 +1,5 @@
+# Derived from game profile /data/user/0/com.nx.android/files/tmp/nx2a-cfgbuild-ahihly2o/nx2a-build-v0ix04ee/nxnative/dm/games/010038E016264000 by scripts/build_ipa_from_nsp.py for v131072 (1.0.3), a version that profile was not brought up on:
+# its keys as they are, this version's build row, and shader tables made from this version's own files
 # Mega Man Battle Network Legacy Collection Vol. 1: base v0 with update v131072 (display version 1.0.2); the DLC 010038E016265001 is a licence only, no content.
 # A GBA emulator collection with a NoesisGUI launcher, Nintendo SDK 13.3.5, NVN, Wwise; subsdk0 is GLSLC (the game never calls glslcCompile), subsdk1 NintendoSDK_movie (H.264 intro movies).
 # Started from the survey's provisional profile; identity, module build IDs and memory checked against the extraction and survey (main's 1,183 MB of bss: the 2 GB heap region
@@ -13,7 +15,7 @@ ipa	MegamanBattleNetworkLegacyCollectionVol1.ipa
 app_category	public.app-category.games
 
 # ---- Versions ----
-build	v131072	1.0.2	main=cc8d0cef5b9e88caaec56a6295f28544	subsdk0=c366dfa35272b8ac489629858902568b	subsdk1=d0f13015e5badf2243d60a2bc9b978dd	sdk=3644a6760469451cabc99f00c540acc2
+build	v131072	1.0.3	main=b6272978ca72d798209cd94c5ad2b143	subsdk0=c366dfa35272b8ac489629858902568b	subsdk1=d0f13015e5badf2243d60a2bc9b978dd	sdk=3644a6760469451cabc99f00c540acc2
 package	v131072
 shader_versions	v131072
 

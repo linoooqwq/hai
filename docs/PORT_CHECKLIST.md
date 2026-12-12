@@ -90,7 +90,7 @@ the author of the commit that introduced them.
 - [x] Graveyard Keeper 2 · `0100005027A18000` · playable · update 1.0.4 · 60 fps (30 on Switch) · ported by @shirai91
 - [ ] Hades · `0100535012974000` · 1.0.38233
 - [x] Hades II · `0100A00019DE0000` · playable · update 1.0 · 60 fps · ported by @shirai91
-- [x] Hermitage: Strange Case Files · `01008D10115C2000` · playable · v0 Lenovo Legion Y700 TB320FC (Snapdragon 8+ Gen 1, Adreno 730, Android 15)
+- [x] Hermitage: Strange Case Files · `01008D10115C2000` · playable · v0 Lenovo Legion Y700 TB320FC (Snapdragon 8+ Gen 1, Adreno 730, Android 15) · ported by @linoooqwq
 - [ ] Hollow Knight · `0100633007D48000` · 1.5.12620
 - [x] Hollow Knight: Silksong · `010013C00E930000` · playable · update 1.0.30000 · 60 fps · ported by @shirai91
 - [ ] Hyrule Warriors: Age of Calamity · `01002B00111A2000` · 1.3.0 · 60 fps
@@ -157,7 +157,7 @@ the author of the commit that introduced them.
 - [x] ROMANCE OF THE THREE KINGDOMS XIV · `0100CD4012DCA000` · playable · v786432 Xiaomi 2410DPN6CC haotian (Snapdragon 8 Elite, Adreno 830, Android 16) · ported by @shirai91
 - [ ] ROMANCE OF THE THREE KINGDOMS XIV: Diplomacy and Strategy Expansion Pack · `0100ED7012DB2000` · 1.0.10
 - [x] Rune Factory 3 Special · `0100E000191B4000` · experimental · ported by @rospec14
-- [x] Sally Face · `0100BBF0122B4000` · playable · v458752 Lenovo Legion Y700 TB320FC (Snapdragon 8+ Gen 1, Adreno 730, Android 15)
+- [x] Sally Face · `0100BBF0122B4000` · playable · v458752 Lenovo Legion Y700 TB320FC (Snapdragon 8+ Gen 1, Adreno 730, Android 15) · ported by @linoooqwq
 - [ ] SHIN MEGAMI TENSEI V: Vengeance · `010069C01AB82000` · 1.0.3 · 60 fps
 - [ ] Sid Meier's Civilization VI · `010044500C182000` · 1.2.19
 - [ ] Sid Meier's Civilization VII · `0100C3601518C000` · 1.5.0.1
