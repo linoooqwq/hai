@@ -367,7 +367,21 @@ static void *lan_worker(void *a) {   // ldn_mitm's worker: polls the UDP socket,
         i_sta = np;
         for (int i = 0; i < LDN_NODES - 1; i++) p[np++] = (struct pollfd){g_sta[i].status ? g_sta[i].s.fd : -1, POLLIN, 0};
         pthread_mutex_unlock(&g_lmu);
-        if (poll(p, np, 100) <= 0) continue;
+        if (poll(p, np, 100) <= 0) {
+            /* Remote play: the relay thread only updates its own member
+             * list on MEMBER_JOINED, so nothing tells the LDN layer a
+             * member arrived (no TCP join packet, no SyncNetwork). Refresh
+             * the membership every idle round so a join fires the
+             * state-change event, as the host's SyncNetwork does on the
+             * LAN. The worker holds no lock here, so take g_lmu first;
+             * the order g_lmu -> g_mu matches the JOIN path. */
+            if (dm_lan_relay_on()) {
+                pthread_mutex_lock(&g_lmu);
+                if (g_state == ST_AP_CREATED || g_state == ST_STA_CONNECTED) { relay_refresh_nodes(); node_changes(); }
+                pthread_mutex_unlock(&g_lmu);
+            }
+            continue;
+        }
         pthread_mutex_lock(&g_lmu);
         if (p[i_udp].revents && g_udp.fd == p[i_udp].fd) lan_recv(&g_udp, 1, on_udp);
         if (i_relay >= 0 && p[i_relay].revents) relay_drain_pipe();   /* frames from the relay -> the game sockets */

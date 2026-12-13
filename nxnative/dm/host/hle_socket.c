@@ -58,6 +58,8 @@ static int lan_trace(void) { static int t = -1; if (t < 0) { const char *e = get
 static int g_fd[SK_MAX];   // host descriptor + 1 (0 = free); guest descriptors start at 3 as a process's do
 static int g_sktype[SK_MAX];   // SOCK_DGRAM / SOCK_STREAM, as the guest created it
 static uint16_t g_skport[SK_MAX];   // the port the socket is bound to (host order, 0 = not bound yet): the relay queue is routed by it
+static struct sockaddr_in g_skpeer[SK_MAX];   // the peer a UDP socket was connected to in relay mode (below)
+static uint8_t g_skpeer_set[SK_MAX];
 static pthread_mutex_t g_fdmu = PTHREAD_MUTEX_INITIALIZER;
 static int fd_new(int h) {
     pthread_mutex_lock(&g_fdmu);
@@ -69,6 +71,7 @@ static int fd_host(int s) { return s >= 0 && s < SK_MAX ? g_fd[s] - 1 : -1; }
 
 // ---------- relay mode: inbound frames queued per game socket ----------
 static void sa_out(const struct sockaddr_in *h, void *g, unsigned *gn);   /* defined below (sockaddr conversion) */
+static int lan_is_virtual(uint32_t ip);   /* defined below, beside lan_sendto_ */
 // A frame arriving on the relay carries a destination port; it belongs to
 // the game UDP socket bound to that port. lan_worker drains the relay
 // pipe (hle_ldn.c) and delivers frames here; RecvFrom/Poll/Select drain
@@ -220,7 +223,7 @@ static int lan_close_(int s) {
     pthread_mutex_lock(&g_fdmu); int h = fd_host(s); if (h >= 0) g_fd[s] = 0; pthread_mutex_unlock(&g_fdmu);
     if (h < 0) return sk_seterr(SK_EBADF);
     pthread_mutex_lock(&g_rqmu); rq_clear_locked(s); pthread_mutex_unlock(&g_rqmu);
-    g_sktype[s] = 0; g_skport[s] = 0;
+    g_sktype[s] = 0; g_skport[s] = 0; g_skpeer_set[s] = 0;
     SKR(close(h));
 }
 static int lan_bind_(int s, const void *a, unsigned n) {
@@ -234,7 +237,21 @@ static int lan_bind_(int s, const void *a, unsigned n) {
 static int lan_connect_(int s, const void *a, unsigned n) {
     HFD(s); struct sockaddr_in sa; if (sa_in(a, n, &sa)) return -1;
     if (sk_lo() && !sa_loop(&sa)) return sk_fail();   // offline: only 127.0.0.0/8 is reachable
+    if (dm_lan_relay_on() && g_sktype[s] == SOCK_DGRAM && lan_is_virtual(sa.sin_addr.s_addr)) {
+        /* A UDP socket connected to a virtual address: the real socket is
+         * never connected to it (10.114.0.0/16 is not routable, so the
+         * kernel would refuse with ENETUNREACH). Record the peer here;
+         * Send with no address routes it through the relay. An unbound
+         * socket gets an ephemeral port first, as a real connect would. */
+        g_skpeer[s] = sa; g_skpeer_set[s] = 1;
+        if (!sk_bound_port(s, h)) {
+            struct sockaddr_in any = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_ANY)};
+            if (bind(h, (void *)&any, sizeof any) == 0) sk_bound_port(s, h);
+        }
+        return 0;
+    }
     if (connect(h, (void *)&sa, sizeof sa) < 0) return sk_err();
+    g_skpeer_set[s] = 0;   /* the kernel owns the peer now */
     sk_bound_port(s, h);   /* a connected UDP socket has a local port too */
     return 0;
 }
@@ -303,8 +320,20 @@ static long lan_recvfrom_(int s, void *b, unsigned long n, int f, void *a, unsig
 static int lan_is_virtual(uint32_t ip) { return (ip & htonl(0xFFFF0000u)) == htonl(0x0A720000u); }
 static long lan_sendto_(int s, const void *b, unsigned long n, int f, const void *a, unsigned an) {
     HFD(s);
-    if (!a) SKR(send(h, b, n, msg_flags(f) | NOSIG));
-    struct sockaddr_in sa; if (sa_in(a, an, &sa)) return -1;
+    struct sockaddr_in sa; memset(&sa, 0, sizeof sa);
+    if (!a) {
+        /* A connected socket: the peer is the destination. Prefer the
+         * peer recorded at Connect time (a virtual peer is never
+         * connected on the real socket, so the kernel has nothing to
+         * report); otherwise ask the kernel. A plain send would put the
+         * packet on the device's own interface, where 10.114.0.0/16 is
+         * not routable, so a virtual peer always goes through the relay. */
+        if (g_skpeer_set[s]) sa = g_skpeer[s];
+        else {
+            socklen_t sn = sizeof sa;
+            if (getpeername(h, (void *)&sa, &sn) < 0) SKR(send(h, b, n, msg_flags(f) | NOSIG));
+        }
+    } else if (sa_in(a, an, &sa)) return -1;
     if (dm_lan_relay_on() && g_sktype[s] == SOCK_DGRAM && lan_is_virtual(sa.sin_addr.s_addr)) {
         /* Game UDP to a virtual address goes through the relay, never
          * out the real interface (10.114.0.0/16 is not routable). The
@@ -318,6 +347,7 @@ static long lan_sendto_(int s, const void *b, unsigned long n, int f, const void
         return (long)r;
     }
     if (sk_lo() && !sa_loop(&sa)) return sk_fail();   // offline: only 127.0.0.0/8 is reachable
+    if (!a) SKR(send(h, b, n, msg_flags(f) | NOSIG));
     SKR(sendto(h, b, n, msg_flags(f) | NOSIG, (void *)&sa, sizeof sa));
 }
 // Poll: pollfd is {i32 fd, i16 events, i16 revents} on both sides. POLLIN 1, POLLPRI 2, POLLOUT 4, POLLERR 8, POLLHUP 0x10, POLLNVAL 0x20 and POLLRDNORM 0x40 agree; FreeBSD's
