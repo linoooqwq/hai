@@ -106,6 +106,12 @@ typedef struct {
     /* Local-communication version the host reported on CREATE (0 when
      * the host did not report one). */
     int lc_version;
+    /* The host's 16-byte session random (SCAN_RESP randomHex, decoded).
+     * The game's session keys come from it, so a guest that does not
+     * know it derives different keys from the host and never sends.
+     * has_random is 0 when the relay did not report one. */
+    uint8_t random[16];
+    int has_random;
 } lan_room_t;
 
 typedef struct {
@@ -130,10 +136,13 @@ typedef struct {
  * room_name may be NULL (the relay names it EXE-<code>). lc_version is
  * the game's local-communication version (CreateNetwork's NetworkConfig);
  * it is sent on CREATE so guests can see it in SCAN_RESP (0 = unknown).
+ * random is the host's 16-byte session random (g_info.ldn.random, from
+ * arc4random_buf at CreateNetwork); it is sent on CREATE as randomHex so
+ * guests can derive the same session keys (NULL = do not send it).
  * On success the room code is written to room_code_out (7 bytes incl. NUL). */
 int dm_lan_relay_create(const char *username, const char *password,
                         const char *room_name, char *room_code_out,
-                        int lc_version);
+                        int lc_version, const uint8_t *random);
 /* Join a room by its 6-character code. Same username/password rules.
  * lc_version is this device's local-communication version (Connect's
  * version argument); it is sent on JOIN so the host can see it in the
@@ -158,6 +167,12 @@ int dm_lan_relay_advertise(const uint8_t *data, size_t len);
 int dm_lan_relay_scan(lan_room_t *out, int max);
 /* Ask the relay for a full snapshot of the current room's members. Fills
  * at most max members, returns the count or -1 on error. */
+/* The current room's 16-byte session random (the host's, from CREATE /
+ * SYNC randomHex). Copies it into out and returns 1 when known, 0 when
+ * the relay has not reported one yet. The LDN layer refreshes
+ * g_info.ldn.random from it, so a guest derives the same session keys
+ * as the host. */
+int dm_lan_relay_room_random(uint8_t out[16]);
 int dm_lan_relay_sync_members(lan_member_t *out, int max);
 /* Our own member entry (username + virtual IP), or -1 when not in a room. */
 int dm_lan_relay_self(lan_member_t *out);
