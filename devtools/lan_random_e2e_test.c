@@ -1,7 +1,8 @@
 /*
  * lan_random_e2e_test.c - end-to-end test for the room-level session
- * random (ldn.random) through the real relay, driving the HLE the way
- * the game does (ldn_create / ldn_scan / ldn_connect).
+ * random (ldn.random) and network session id (id.session) through the
+ * real relay, driving the HLE the way the game does (ldn_create /
+ * ldn_scan / ldn_connect / GetSecurityParameter).
  *
  * The alpha11 device run showed the guest receiving lobby packets but
  * never sending: the guest's ldn.random was 16 zero bytes (scan
@@ -14,13 +15,26 @@
  * the direction-1 diagnostic: the host must see the guest's
  * lc_version (8317) in its GetNetworkInfo.
  *
+ * The alpha13 device run then showed the same symptom with random
+ * fully correct, and the session id different on both sides: the
+ * host's is 16 random bytes, the guest's was 6 bytes of room code +
+ * 10 zero bytes (the scan synthesis stashed the room code in
+ * id.session). This pins the session fix the same way: after the guest
+ * joins, its g_info.id.session (scan, connect, and what
+ * GetSecurityParameter returns) must equal the host's 16 bytes
+ * (carried on CREATE as sessionHex, relayed in SCAN_RESP / SYNC /
+ * JOIN_OK, decoded by the scan synthesis and refreshed by
+ * relay_refresh_nodes). The room code now lives in the scan table
+ * (g_scan_room_code), keyed by session, so Connect still finds it.
+ *
  * Usage:
  *   lan_random_e2e_test host <url>
- *   lan_random_e2e_test guest <room-code> <host-random-hex> <url>
- * The host prints ROOM <code> and RANDOM <32 hex>; the driver passes
- * both to the guest. The LDN/socket sources are #included (not linked)
- * so the test can call their static functions directly. HLE_FORCE_BIG
- * is redefined to a plain function (as in lan_worker_notify_test.c).
+ *   lan_random_e2e_test guest <room-code> <host-random-hex> <host-session-hex> <url>
+ * The host prints ROOM <code>, RANDOM <32 hex> and SESSION <32 hex>;
+ * the driver passes all three to the guest. The LDN/socket sources are
+ * #included (not linked) so the test can call their static functions
+ * directly. HLE_FORCE_BIG is redefined to a plain function (as in
+ * lan_worker_notify_test.c).
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -95,7 +109,12 @@ static int run_host(const char *url)
     if (dm_hex_encode(info.ldn.random, 16, hex, sizeof(hex)) != 0) { fprintf(stderr, "[test] host: hex encode failed\n"); return 1; }
     printf("RANDOM %s\n", hex);
     fflush(stdout);
-    printf("[test] host: room %s, state %d, random %s\n", code ? code : "?", (int) g_state, hex);
+    /* The host's 16-byte network session id, as the guest must end up with. */
+    char sess_hex[33];
+    if (dm_hex_encode((const uint8_t *)&info.id.session, 16, sess_hex, sizeof(sess_hex)) != 0) { fprintf(stderr, "[test] host: hex encode failed\n"); return 1; }
+    printf("SESSION %s\n", sess_hex);
+    fflush(stdout);
+    printf("[test] host: room %s, state %d, random %s session %s\n", code ? code : "?", (int) g_state, hex, sess_hex);
     fflush(stdout);
 
     /* Wait for the guest to join (state-change event + 2 nodes). */
@@ -124,11 +143,16 @@ static int run_host(const char *url)
     return 0;
 }
 
-static int run_guest(const char *code, const char *host_hex, const char *url)
+static int run_guest(const char *code, const char *host_hex, const char *host_sess_hex, const char *url)
 {
     uint8_t want[16];
     if (dm_hex_decode(host_hex, want, sizeof(want)) != 16) {
         fprintf(stderr, "[test] guest: host random hex is not 32 hex chars\n");
+        return 1;
+    }
+    uint8_t want_sess[16];
+    if (dm_hex_decode(host_sess_hex, want_sess, sizeof(want_sess)) != 16) {
+        fprintf(stderr, "[test] guest: host session hex is not 32 hex chars\n");
         return 1;
     }
     setenv("DM_LAN", "1", 1);
@@ -154,12 +178,18 @@ static int run_guest(const char *code, const char *host_hex, const char *url)
     }
     if (!room) { fprintf(stderr, "[test] guest: room %s not found in scan\n", code); return 1; }
     /* The scan synthesis must already have filled ldn.random from the
-     * room's randomHex. */
+     * room's randomHex, and id.session from the room's sessionHex. */
     if (memcmp(room->ldn.random, want, 16) != 0) {
         fprintf(stderr, "[test] guest: scanned ldn.random does not match the host's 16 bytes\n");
         return 1;
     }
     printf("[test] guest: scanned ldn.random matches the host's 16 bytes\n");
+    fflush(stdout);
+    if (memcmp(&room->id.session, want_sess, 16) != 0) {
+        fprintf(stderr, "[test] guest: scanned id.session does not match the host's 16 bytes\n");
+        return 1;
+    }
+    printf("[test] guest: scanned id.session matches the host's 16 bytes\n");
     fflush(stdout);
     ldn_secconf sc;
     memset(&sc, 0, sizeof sc);
@@ -173,7 +203,8 @@ static int run_guest(const char *code, const char *host_hex, const char *url)
     if (ldn_connect(&room_copy, &sc, &uc, GUEST_VERSION) != RES_OK) { fprintf(stderr, "[test] guest: connect failed\n"); return 1; }
     if (g_state != ST_STA_CONNECTED) { fprintf(stderr, "[test] guest: state %d, want %d (connected)\n", (int) g_state, ST_STA_CONNECTED); return 1; }
     /* Let the worker's idle refresh run a few rounds (it refreshes
-     * g_info.ldn.random from the synced room random). */
+     * g_info.ldn.random from the synced room random, and
+     * g_info.id.session from the synced room session). */
     dm_guest_sleep_ns(1000000000ll);
     ldn_info info;
     if (ldn_netinfo(&info) != RES_OK || info.ldn.node_count != 2) {
@@ -186,6 +217,29 @@ static int run_guest(const char *code, const char *host_hex, const char *url)
     }
     printf("[test] guest: g_info.ldn.random matches the host's 16 bytes after join\n");
     fflush(stdout);
+    if (memcmp(&info.id.session, want_sess, 16) != 0) {
+        fprintf(stderr, "[test] guest: g_info.id.session does not match the host's 16 bytes after join\n");
+        return 1;
+    }
+    printf("[test] guest: g_info.id.session matches the host's 16 bytes after join\n");
+    fflush(stdout);
+    /* What the game reads: GetSecurityParameter must hand back the
+     * host's random and session, not the guest's own synthesis. */
+    ldn_secparam sec;
+    if (ldn_secprm(&sec) != RES_OK) {
+        fprintf(stderr, "[test] guest: GetSecurityParameter failed\n");
+        return 1;
+    }
+    if (memcmp(sec.random, want, 16) != 0) {
+        fprintf(stderr, "[test] guest: secparam random does not match the host's 16 bytes\n");
+        return 1;
+    }
+    if (memcmp(&sec.session, want_sess, 16) != 0) {
+        fprintf(stderr, "[test] guest: secparam session does not match the host's 16 bytes\n");
+        return 1;
+    }
+    printf("[test] guest: secparam random and session match the host's 16 bytes\n");
+    fflush(stdout);
     printf("[test] all OK\n");
     return 0;
 }
@@ -193,11 +247,11 @@ static int run_guest(const char *code, const char *host_hex, const char *url)
 int main(int argc, char **argv)
 {
     if (argc < 3) {
-        fprintf(stderr, "usage: %s host <url> | %s guest <room-code> <host-random-hex> <url>\n", argv[0], argv[0]);
+        fprintf(stderr, "usage: %s host <url> | %s guest <room-code> <host-random-hex> <host-session-hex> <url>\n", argv[0], argv[0]);
         return 1;
     }
     if (strcmp(argv[1], "host") == 0) return run_host(argv[2]);
-    if (strcmp(argv[1], "guest") == 0 && argc >= 5) return run_guest(argv[2], argv[3], argv[4]);
-    fprintf(stderr, "usage: %s host <url> | %s guest <room-code> <host-random-hex> <url>\n", argv[0], argv[0]);
+    if (strcmp(argv[1], "guest") == 0 && argc >= 6) return run_guest(argv[2], argv[3], argv[4], argv[5]);
+    fprintf(stderr, "usage: %s host <url> | %s guest <room-code> <host-random-hex> <host-session-hex> <url>\n", argv[0], argv[0]);
     return 1;
 }

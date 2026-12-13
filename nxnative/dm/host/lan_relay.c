@@ -490,6 +490,10 @@ static int g_lc_version;
  * SYNC randomHex). g_room_random_known is 0 until the relay reports one. */
 static uint8_t g_room_random[16];
 static int g_room_random_known;
+/* The current room's 16-byte network session id (the host's, from CREATE /
+ * SYNC sessionHex). g_room_session_known is 0 until the relay reports one. */
+static uint8_t g_room_session[16];
+static int g_room_session_known;
 static char g_challenge[512];
 static int64_t g_challenge_at_ms;
 static char g_virtual_ip[16];
@@ -554,6 +558,38 @@ int dm_lan_relay_room_random(uint8_t out[16])
     int known = g_room_random_known;
     if (known)
         memcpy(out, g_room_random, 16);
+    pthread_mutex_unlock(&g_mu);
+    return known;
+}
+
+/* Store the current room's network session id from its 32-char hex form
+ * (CREATE / SYNC sessionHex). Returns 1 when the hex is valid (exactly
+ * 32 hex chars decoding to 16 bytes), 0 when it is not: a bad value is
+ * ignored, the previous session (if any) is kept, and no bad data ever
+ * reaches g_info. g_mu held. */
+static int room_session_set(const char *hex)
+{
+    if (!hex)
+        return 0;
+    uint8_t buf[16];
+    if (dm_hex_decode(hex, buf, sizeof(buf)) != 16)
+        return 0;
+    memcpy(g_room_session, buf, sizeof(g_room_session));
+    g_room_session_known = 1;
+    return 1;
+}
+
+/* The current room's 16-byte network session id (the host's, from CREATE /
+ * SYNC sessionHex). Copies it into out and returns 1 when known, 0 when
+ * the relay has not reported one yet. The LDN layer refreshes
+ * g_info.id.session from it, so a guest adopts the host's session
+ * verbatim instead of synthesising one from the room code. */
+int dm_lan_relay_room_session(uint8_t out[16])
+{
+    pthread_mutex_lock(&g_mu);
+    int known = g_room_session_known;
+    if (known)
+        memcpy(out, g_room_session, 16);
     pthread_mutex_unlock(&g_mu);
     return known;
 }
@@ -749,6 +785,17 @@ static int parse_rooms(const char *text, lan_room_t *out, int max)
                 r->has_random = 1;
             }
         }
+        /* The host's 16-byte network session id (sessionHex, 32 hex
+         * chars). Anything else is ignored (the room simply has no
+         * session). */
+        char sess_hex[64];
+        if (json_get_str(obj, "sessionHex", sess_hex, sizeof(sess_hex)) == 0) {
+            uint8_t buf[16];
+            if (dm_hex_decode(sess_hex, buf, sizeof(buf)) == 16) {
+                memcpy(r->session, buf, sizeof(r->session));
+                r->has_session = 1;
+            }
+        }
         n++;
     }
     return n;
@@ -920,6 +967,12 @@ static void dispatch_control(const char *text)
         char rand_hex[64];
         if (json_get_str(text, "randomHex", rand_hex, sizeof(rand_hex)) == 0)
             room_random_set(rand_hex);
+        /* The room's network session id (sessionHex, room-level):
+         * remember it so the LDN layer can refresh g_info.id.session
+         * from it. */
+        char sess_hex[64];
+        if (json_get_str(text, "sessionHex", sess_hex, sizeof(sess_hex)) == 0)
+            room_session_set(sess_hex);
         g_in_room = 1;
         LAN_LOG("%s: room %s, our virtual IP %s (%d members)",
                 type, g_room_code, g_virtual_ip, n);
@@ -1030,6 +1083,10 @@ static void dispatch_control(const char *text)
         char rand_hex[64];
         if (json_get_str(text, "randomHex", rand_hex, sizeof(rand_hex)) == 0)
             room_random_set(rand_hex);
+        /* The room's network session id (sessionHex, room-level). */
+        char sess_hex[64];
+        if (json_get_str(text, "sessionHex", sess_hex, sizeof(sess_hex)) == 0)
+            room_session_set(sess_hex);
         /* A member's public endpoint may have arrived with the sync:
          * start the punch toward anyone we can now reach. */
         for (int i = 0; i < n; i++) {
@@ -1169,7 +1226,8 @@ static void relay_close_ws(void)
  * guests in SCAN_RESP. Returns 0. */
 static int build_create_msg(const char *username, const char *password_hash,
                             const char *room_name, char *out, size_t cap,
-                            int lc_version, const uint8_t *random)
+                            int lc_version, const uint8_t *random,
+                            const uint8_t *session)
 {
     char challenge[512];
     pthread_mutex_lock(&g_mu);
@@ -1192,6 +1250,11 @@ static int build_create_msg(const char *username, const char *password_hash,
     char rand_hex[33] = "";
     if (random && dm_hex_encode(random, 16, rand_hex, sizeof(rand_hex)) != 0)
         return -1;
+    /* The host's 16-byte network session id as 32 lowercase hex chars,
+     * so guests adopt it verbatim. NULL means do not send it. */
+    char sess_hex[33] = "";
+    if (session && dm_hex_encode(session, 16, sess_hex, sizeof(sess_hex)) != 0)
+        return -1;
     int n;
     if (room_name && *room_name) {
         pos = 0;
@@ -1199,19 +1262,25 @@ static int build_create_msg(const char *username, const char *password_hash,
             return -1;
         n = snprintf(out, cap,
                      "{\"type\":\"CREATE\",\"username\":%s,\"passwordHash\":%s,"
-                     "\"challenge\":%s,\"roomName\":%s,\"lcVersion\":%d%s%s%s}",
+                     "\"challenge\":%s,\"roomName\":%s,\"lcVersion\":%d%s%s%s%s%s%s}",
                      user_esc, hash_esc, ch_esc, name_esc, lc_version,
                      random ? ",\"randomHex\":\"" : "",
                      random ? rand_hex : "",
-                     random ? "\"" : "");
+                     random ? "\"" : "",
+                     session ? ",\"sessionHex\":\"" : "",
+                     session ? sess_hex : "",
+                     session ? "\"" : "");
     } else {
         n = snprintf(out, cap,
                      "{\"type\":\"CREATE\",\"username\":%s,\"passwordHash\":%s,"
-                     "\"challenge\":%s,\"lcVersion\":%d%s%s%s}",
+                     "\"challenge\":%s,\"lcVersion\":%d%s%s%s%s%s%s}",
                      user_esc, hash_esc, ch_esc, lc_version,
                      random ? ",\"randomHex\":\"" : "",
                      random ? rand_hex : "",
-                     random ? "\"" : "");
+                     random ? "\"" : "",
+                     session ? ",\"sessionHex\":\"" : "",
+                     session ? sess_hex : "",
+                     session ? "\"" : "");
     }
     return (n > 0 && (size_t) n < cap) ? 0 : -1;
 }
@@ -1630,6 +1699,7 @@ void dm_lan_relay_stop(void)
     g_password[0] = '\0';
     g_lc_version = 0;
     g_room_random_known = 0;
+    g_room_session_known = 0;
     g_challenge[0] = '\0';
     g_virtual_ip[0] = '\0';
     g_virtual_ip_nbo = 0;
@@ -1657,7 +1727,8 @@ int dm_lan_relay_connected(void)
 
 int dm_lan_relay_create(const char *username, const char *password,
                         const char *room_name, char *room_code_out,
-                        int lc_version, const uint8_t *random)
+                        int lc_version, const uint8_t *random,
+                        const uint8_t *session)
 {
     char user[LAN_MAX_USERNAME + 1], pass[65], hash[41];
     if (resolve_identity(username, password, user, pass, hash) != 0)
@@ -1667,13 +1738,13 @@ int dm_lan_relay_create(const char *username, const char *password,
     snprintf(g_password, sizeof(g_password), "%s", pass);
     pthread_mutex_unlock(&g_mu);
     char msg[2048];
-    if (build_create_msg(user, hash, room_name, msg, sizeof(msg), lc_version, random) != 0)
+    if (build_create_msg(user, hash, room_name, msg, sizeof(msg), lc_version, random, session) != 0)
         return -1;
     waiter_t w;
     int r = relay_sync_call("CREATE_OK", msg, LAN_SYNC_TIMEOUT_MS, &w);
     if (r != 0 && strcmp(w.fail_code, "challenge_expired") == 0) {
         /* The relay issued a fresh challenge with the failure; retry once. */
-        if (build_create_msg(user, hash, room_name, msg, sizeof(msg), lc_version, random) == 0)
+        if (build_create_msg(user, hash, room_name, msg, sizeof(msg), lc_version, random, session) == 0)
             r = relay_sync_call("CREATE_OK", msg, LAN_SYNC_TIMEOUT_MS, &w);
     }
     if (r == 0 && room_code_out)
@@ -1683,6 +1754,13 @@ int dm_lan_relay_create(const char *username, const char *password,
         pthread_mutex_lock(&g_mu);
         memcpy(g_room_random, random, 16);
         g_room_random_known = 1;
+        pthread_mutex_unlock(&g_mu);
+    }
+    /* We are the host: the room's network session id is the one we sent. */
+    if (r == 0 && session) {
+        pthread_mutex_lock(&g_mu);
+        memcpy(g_room_session, session, 16);
+        g_room_session_known = 1;
         pthread_mutex_unlock(&g_mu);
     }
     return r;
@@ -1725,6 +1803,12 @@ int dm_lan_relay_leave(void)
     g_virtual_ip[0] = '\0';
     g_virtual_ip_nbo = 0;
     g_n_members = 0;
+    /* The room's session random and session id die with the room: a
+     * later CREATE / JOIN in the same process must not see the old
+     * room's values (a host that then joins as a guest would otherwise
+     * keep refreshing from its own stale room). */
+    g_room_random_known = 0;
+    g_room_session_known = 0;
     p2p_reset_locked();
     pthread_mutex_unlock(&g_mu);
     return 0;
