@@ -120,6 +120,9 @@ typedef struct {
      * adv_len is 0 when the member has not advertised anything. */
     uint8_t adv[LAN_MAX_ADV_BYTES];
     int adv_len;
+    /* This member's local-communication version (SYNC / MEMBER_JOINED
+     * lcVersion). 0 when the relay has not reported one. */
+    int lc_version;
 } lan_member_t;
 
 /* Create a room (this device becomes host, 10.114.0.1). username/password
@@ -131,9 +134,12 @@ typedef struct {
 int dm_lan_relay_create(const char *username, const char *password,
                         const char *room_name, char *room_code_out,
                         int lc_version);
-/* Join a room by its 6-character code. Same username/password rules. */
+/* Join a room by its 6-character code. Same username/password rules.
+ * lc_version is this device's local-communication version (Connect's
+ * version argument); it is sent on JOIN so the host can see it in the
+ * member list (0 = unknown). */
 int dm_lan_relay_join(const char *room_code, const char *username,
-                      const char *password);
+                      const char *password, int lc_version);
 /* Leave the current room (host leaving closes the room for everyone). */
 int dm_lan_relay_leave(void);
 /* The room code we are in, or "" when not in a room. */
