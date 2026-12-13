@@ -5,7 +5,7 @@
  * moves game traffic as 14-byte-header frames (relay-protocol.ts). The
  * relay is the user's own Altare gateway; its protocol is fixed and this
  * client follows it exactly (control messages are UPPERCASE JSON; data
- * frames carry protocol byte 0x11 and at most 76 payload bytes).
+ * frames carry protocol byte 0x11 and at most 1472 payload bytes).
  *
  * Design decision (2026-12-13, coordinator's call): the relay is never
  * changed. The 1152-byte ldn_info never crosses the wire: Scan synthesizes
@@ -41,7 +41,7 @@ extern "C" {
 #define LAN_FRAME_HEADER 14
 #define LAN_FRAME_TYPE_DATA 0x01
 #define LAN_FRAME_PROTO_UDP 0x11
-#define LAN_MAX_UDP_PAYLOAD 76
+#define LAN_MAX_UDP_PAYLOAD 1472 /* one MTU: the game's RecvFrom buffer is 1472, so a game packet can never legitimately exceed it; the 76-byte cap rejected the game's 108-byte lobby broadcast (alpha09, room QPGCY2) */
 #define LAN_MAX_FRAME (LAN_FRAME_HEADER + LAN_MAX_UDP_PAYLOAD)
 
 /* Virtual network (Appendix C.1): 10.114.0.0/16, host is always .1.
