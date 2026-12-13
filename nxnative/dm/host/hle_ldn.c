@@ -242,6 +242,7 @@ static void relay_synthesize_info(ldn_info *o, const lan_room_t *room, const ldn
      * different keys from the host and never sends. Absent stays 0. */
     if (room->has_random)
         memcpy(o->ldn.random, room->random, sizeof(o->ldn.random));
+    LOG("[lan] scan room %s: has_random %d random %02x%02x%02x%02x", room->room_code, (int)room->has_random, o->ldn.random[0], o->ldn.random[1], o->ldn.random[2], o->ldn.random[3]);
     o->ldn.node_count_max = room->max_members > 0 ? room->max_members : LDN_NODES;
     o->ldn.node_count = room->member_count;
     for (int i = 0; i < LDN_NODES; i++) o->ldn.nodes[i].node_id = (int8_t)i;
@@ -561,6 +562,7 @@ static Result ldn_create(const ldn_netconf *nc, const ldn_secconf *sc, const ldn
     g_info.ldn.security_mode = sc->security_mode ? sc->security_mode : 1; arc4random_buf(g_info.ldn.random, sizeof g_info.ldn.random);
     LT("ldn CreateNetwork: security mode %d, passphrase %d bytes, channel %d, version %d, user '%.32s'", sc->security_mode, sc->passphrase_size, nc->channel, nc->lc_version, uc->user_name);
     if (sid) g_info.id.session = *sid; else arc4random_buf(&g_info.id.session, sizeof g_info.id.session);
+    LOG("[lan] host random %02x%02x%02x%02x session %02x%02x%02x%02x", g_info.ldn.random[0], g_info.ldn.random[1], g_info.ldn.random[2], g_info.ldn.random[3], ((uint8_t*)&g_info.id.session)[0], ((uint8_t*)&g_info.id.session)[1], ((uint8_t*)&g_info.id.session)[2], ((uint8_t*)&g_info.id.session)[3]);
     g_info.id.intent = nc->intent;
     own_node(&g_info.ldn.nodes[0], uc, nc->lc_version);
     g_my_ver = nc->lc_version;
@@ -630,6 +632,7 @@ static Result ldn_connect(const ldn_info *ni, const ldn_secconf *sc, const ldn_u
         g_my_ver = ver;
         g_info = *ni;   /* identity (intent/session/ssid) from the scan */
         relay_refresh_nodes();   /* nodes from the relay member list */
+        LOG("[lan] connected: g_info random %02x%02x%02x%02x session %02x%02x%02x%02x", g_info.ldn.random[0], g_info.ldn.random[1], g_info.ldn.random[2], g_info.ldn.random[3], ((uint8_t*)&g_info.id.session)[0], ((uint8_t*)&g_info.id.session)[1], ((uint8_t*)&g_info.id.session)[2], ((uint8_t*)&g_info.id.session)[3]);
         memset(g_last_conn, 0, sizeof g_last_conn);
         set_state(ST_STA_CONNECTED);
         node_changes();
@@ -680,7 +683,12 @@ HLE_FORCE("_ZN2nn3ldn14GetIpv4AddressEPNS0_11Ipv4AddressEPNS0_10SubnetMaskE", "t
     uint32_t ip = 0, mask = 0; Result r = dm_lan_on() && dm_lan_addr(&ip, &mask) ? RES_OK : RES_FAIL;
     if (a) *a = ntohl(ip); if (m) *m = ntohl(mask); LT("ldn GetIpv4Address -> %#x (%08x / %08x)", r, ntohl(ip), ntohl(mask)); return r;
 }
-static Result ldn_secprm(ldn_secparam *o) { if (g_state != ST_AP_CREATED && g_state != ST_STA_CONNECTED) return R_LDN_STATE; memcpy(o->random, g_info.ldn.random, 16); o->session = g_info.id.session; return RES_OK; }
+static Result ldn_secprm(ldn_secparam *o) {
+    if (g_state != ST_AP_CREATED && g_state != ST_STA_CONNECTED) return R_LDN_STATE;
+    memcpy(o->random, g_info.ldn.random, 16); o->session = g_info.id.session;
+    static int once; if (!once) { once = 1; LOG("[lan] game read secparam: random %02x%02x%02x%02x session %02x%02x%02x%02x", o->random[0], o->random[1], o->random[2], o->random[3], ((uint8_t*)&o->session)[0], ((uint8_t*)&o->session)[1], ((uint8_t*)&o->session)[2], ((uint8_t*)&o->session)[3]); }
+    return RES_OK;
+}
 HLE_FORCE("_ZN2nn3ldn20GetSecurityParameterEPNS0_17SecurityParameterE", LDN_WHY, Result, h_ldn_SecPrm, void *o) {
     if (!dm_lan_on()) return RES_FAIL;
     pthread_mutex_lock(&g_lmu); Result r = ldn_secprm(o); pthread_mutex_unlock(&g_lmu); LT("ldn GetSecurityParameter -> %#x", r); return r;
