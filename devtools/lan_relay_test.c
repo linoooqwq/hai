@@ -91,44 +91,69 @@ static int run_host(void)
         fprintf(stderr, "[lan_relay_test] host: no recv pipe\n");
         return 1;
     }
-    uint8_t lenb[2];
-    if (read_exact(pfd, lenb, 2, 20000) != 0) {
-        fprintf(stderr, "[lan_relay_test] host: timed out waiting for a frame\n");
-        return 1;
+    /* The guest sends two frames: the 16-byte greeting, then a 108-byte
+     * one (the size of the game's lobby broadcast; the old 76-byte frame
+     * cap rejected it at the encoder, alpha09 room QPGCY2). Both must
+     * arrive byte-for-byte. */
+    for (int want = 0; want < 2; want++) {
+        uint8_t lenb[2];
+        if (read_exact(pfd, lenb, 2, 20000) != 0) {
+            fprintf(stderr, "[lan_relay_test] host: timed out waiting for frame %d\n", want);
+            return 1;
+        }
+        size_t flen = ((size_t) lenb[0] << 8) | lenb[1];
+        if (flen > LAN_MAX_FRAME) {
+            fprintf(stderr, "[lan_relay_test] host: bad frame length %zu\n", flen);
+            return 1;
+        }
+        uint8_t frame[LAN_MAX_FRAME];
+        if (read_exact(pfd, frame, flen, 5000) != 0) {
+            fprintf(stderr, "[lan_relay_test] host: short frame\n");
+            return 1;
+        }
+        uint32_t src = 0, dst = 0;
+        uint16_t sport = 0, dport = 0;
+        const uint8_t *payload = NULL;
+        long plen = dm_lan_frame_decode(frame, flen, &src, &dst, &sport, &dport, &payload);
+        if (plen < 0) {
+            fprintf(stderr, "[lan_relay_test] host: frame decode failed\n");
+            return 1;
+        }
+        char src_s[16] = "", dst_s[16] = "";
+        struct in_addr a = {src};
+        inet_ntop(AF_INET, &a, src_s, sizeof(src_s));
+        a.s_addr = dst;
+        inet_ntop(AF_INET, &a, dst_s, sizeof(dst_s));
+        if (strcmp(src_s, "10.114.0.2") != 0 || strcmp(dst_s, "10.114.0.1") != 0 ||
+            sport != 12345 || dport != 12345) {
+            fprintf(stderr, "[lan_relay_test] host: frame %d endpoints wrong (%s:%u -> %s:%u)\n",
+                    want, src_s, sport, dst_s, dport);
+            return 1;
+        }
+        if (want == 0) {
+            printf("[lan_relay_test] host: frame %ld bytes %s:%u -> %s:%u: \"%.*s\"\n",
+                   plen, src_s, sport, dst_s, dport, (int) plen, payload);
+            fflush(stdout);
+            if (plen != 16 || memcmp(payload, "hello from guest", 16) != 0) {
+                fprintf(stderr, "[lan_relay_test] host: frame contents wrong\n");
+                return 1;
+            }
+            printf("[lan_relay_test] host: frame OK\n");
+        } else {
+            uint8_t want108[108];
+            for (int i = 0; i < 108; i++)
+                want108[i] = (uint8_t) ((i * 7 + 3) & 0xff);
+            printf("[lan_relay_test] host: frame %ld bytes %s:%u -> %s:%u (108-byte pattern)\n",
+                   plen, src_s, sport, dst_s, dport);
+            fflush(stdout);
+            if (plen != 108 || memcmp(payload, want108, 108) != 0) {
+                fprintf(stderr, "[lan_relay_test] host: 108-byte frame contents wrong (len %ld)\n", plen);
+                return 1;
+            }
+            printf("[lan_relay_test] host: 108-byte frame OK\n");
+        }
+        fflush(stdout);
     }
-    size_t flen = ((size_t) lenb[0] << 8) | lenb[1];
-    if (flen > LAN_MAX_FRAME) {
-        fprintf(stderr, "[lan_relay_test] host: bad frame length %zu\n", flen);
-        return 1;
-    }
-    uint8_t frame[LAN_MAX_FRAME];
-    if (read_exact(pfd, frame, flen, 5000) != 0) {
-        fprintf(stderr, "[lan_relay_test] host: short frame\n");
-        return 1;
-    }
-    uint32_t src = 0, dst = 0;
-    uint16_t sport = 0, dport = 0;
-    const uint8_t *payload = NULL;
-    long plen = dm_lan_frame_decode(frame, flen, &src, &dst, &sport, &dport, &payload);
-    if (plen < 0) {
-        fprintf(stderr, "[lan_relay_test] host: frame decode failed\n");
-        return 1;
-    }
-    char src_s[16] = "", dst_s[16] = "";
-    struct in_addr a = {src};
-    inet_ntop(AF_INET, &a, src_s, sizeof(src_s));
-    a.s_addr = dst;
-    inet_ntop(AF_INET, &a, dst_s, sizeof(dst_s));
-    printf("[lan_relay_test] host: frame %ld bytes %s:%u -> %s:%u: \"%.*s\"\n",
-           plen, src_s, sport, dst_s, dport, (int) plen, payload);
-    fflush(stdout);
-    if (strcmp(src_s, "10.114.0.2") != 0 || strcmp(dst_s, "10.114.0.1") != 0 ||
-        sport != 12345 || dport != 12345 || plen != 16 ||
-        memcmp(payload, "hello from guest", 16) != 0) {
-        fprintf(stderr, "[lan_relay_test] host: frame contents wrong\n");
-        return 1;
-    }
-    printf("[lan_relay_test] host: frame OK\n");
     printf("[lan_relay_test] host: p2p state toward guest: %d (0 off, 3 failed)\n",
            (int) dm_lan_p2p_state("10.114.0.2"));
     return 0;
@@ -261,6 +286,19 @@ static int run_guest(const char *code)
         return 1;
     }
     printf("[lan_relay_test] guest: frame sent\n");
+    fflush(stdout);
+    /* Second frame: 108 bytes, the size of the game's lobby broadcast.
+     * The old 76-byte frame cap rejected it at the encoder (alpha09),
+     * so a guest that only ever sent 16-byte frames never caught it. */
+    uint8_t big[108];
+    for (int i = 0; i < 108; i++)
+        big[i] = (uint8_t) ((i * 7 + 3) & 0xff);
+    if (dm_lan_relay_send_udp(src_a.s_addr, dst_a.s_addr, 12345, 12345,
+                              big, sizeof(big)) != (int) sizeof(big)) {
+        fprintf(stderr, "[lan_relay_test] guest: 108-byte send_udp failed\n");
+        return 1;
+    }
+    printf("[lan_relay_test] guest: 108-byte frame sent\n");
     fflush(stdout);
     sleep(1);
     return 0;

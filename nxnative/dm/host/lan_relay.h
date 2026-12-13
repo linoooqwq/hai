@@ -41,7 +41,7 @@ extern "C" {
 #define LAN_FRAME_HEADER 14
 #define LAN_FRAME_TYPE_DATA 0x01
 #define LAN_FRAME_PROTO_UDP 0x11
-#define LAN_MAX_UDP_PAYLOAD 76
+#define LAN_MAX_UDP_PAYLOAD 1472 /* one MTU: the game's RecvFrom buffer is 1472, so a game packet can never legitimately exceed it; the 76-byte cap rejected the game's 108-byte lobby broadcast (alpha09, room QPGCY2) */
 #define LAN_MAX_FRAME (LAN_FRAME_HEADER + LAN_MAX_UDP_PAYLOAD)
 
 /* Virtual network (Appendix C.1): 10.114.0.0/16, host is always .1.
