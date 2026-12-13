@@ -438,6 +438,9 @@ typedef struct {
     /* This member's latest advertise payload (SYNC advHex, decoded). */
     uint8_t adv[LAN_MAX_ADV_BYTES];
     int adv_len;
+    /* This member's local-communication version (SYNC / MEMBER_JOINED
+     * lcVersion). 0 when the relay has not reported one. */
+    int lc_version;
 } member_state_t;
 
 typedef struct {
@@ -482,6 +485,8 @@ static int g_in_room;
 static char g_room_code[8];
 static char g_username[LAN_MAX_USERNAME + 1];
 static char g_password[65];
+/* Our lc_version as sent on JOIN, kept for the reconnect re-JOIN. */
+static int g_lc_version;
 static char g_challenge[512];
 static int64_t g_challenge_at_ms;
 static char g_virtual_ip[16];
@@ -633,6 +638,11 @@ static int parse_member_obj(const char *obj, lan_member_t *out)
         int n = dm_hex_decode(adv_hex, out->adv, sizeof(out->adv));
         out->adv_len = (n > 0) ? n : 0;
     }
+    /* The member's local-communication version (SYNC / MEMBER_JOINED
+     * lcVersion). Absent means the relay has not reported one (0). */
+    long long v = 0;
+    if (json_get_int(obj, "lcVersion", &v) == 0)
+        out->lc_version = (int) v;
     return 0;
 }
 
@@ -721,6 +731,7 @@ static void members_set(lan_member_t *list, int n)
         if (adv_len > 0)
             memcpy(m->adv, list[i].adv, (size_t) adv_len);
         m->adv_len = adv_len;
+        m->lc_version = list[i].lc_version;
     }
 }
 
@@ -761,6 +772,7 @@ static void member_upsert(const lan_member_t *in)
     if (adv_len > 0)
         memcpy(m->adv, in->adv, (size_t) adv_len);
     m->adv_len = adv_len;
+    m->lc_version = in->lc_version;
 }
 
 static p2p_peer_t *peer_find(const char *peer_ip)
@@ -1142,7 +1154,8 @@ static int build_create_msg(const char *username, const char *password_hash,
 /* Build a JOIN message. The proof is sha1(sha1(password)_raw bytes ||
  * challenge_bytes), hex-encoded; the challenge is echoed back too. */
 static int build_join_msg(const char *room_code, const char *username,
-                          const char *password, char *out, size_t cap)
+                          const char *password, char *out, size_t cap,
+                          int lc_version)
 {
     unsigned char pw_sha[20];
     sha1_raw((const unsigned char *) password, strlen(password), pw_sha);
@@ -1175,10 +1188,12 @@ static int build_join_msg(const char *room_code, const char *username,
     pos = 0;
     if (json_esc_append(ch_esc, sizeof(ch_esc), &pos, challenge) != 0)
         return -1;
+    if (lc_version < 0)
+        lc_version = 0;
     int n = snprintf(out, cap,
                      "{\"type\":\"JOIN\",\"roomCode\":%s,\"username\":%s,"
-                     "\"proof\":%s,\"challenge\":%s}",
-                     code_esc, user_esc, proof_esc, ch_esc);
+                     "\"proof\":%s,\"challenge\":%s,\"lcVersion\":%d}",
+                     code_esc, user_esc, proof_esc, ch_esc, lc_version);
     return (n > 0 && (size_t) n < cap) ? 0 : -1;
 }
 
@@ -1267,14 +1282,16 @@ static int relay_connect_phase(void)
      * gets the same virtual IP back. A re-CREATE would mint a new room
      * code, which is why reconnects always JOIN. */
     char room[8] = "", user[25] = "", pass[65] = "";
+    int lcver = 0;
     pthread_mutex_lock(&g_mu);
     snprintf(room, sizeof(room), "%s", g_room_code);
     snprintf(user, sizeof(user), "%s", g_username);
     snprintf(pass, sizeof(pass), "%s", g_password);
+    lcver = g_lc_version;
     pthread_mutex_unlock(&g_mu);
     if (room[0]) {
         char msg[2048];
-        if (build_join_msg(room, user, pass, msg, sizeof(msg)) == 0) {
+        if (build_join_msg(room, user, pass, msg, sizeof(msg), lcver) == 0) {
             if (relay_thread_sync("JOIN_OK", msg, LAN_SYNC_TIMEOUT_MS, NULL) == 0)
                 LAN_LOG("rejoined room %s after reconnect", room);
             else
@@ -1546,6 +1563,7 @@ void dm_lan_relay_stop(void)
     g_room_code[0] = '\0';
     g_username[0] = '\0';
     g_password[0] = '\0';
+    g_lc_version = 0;
     g_challenge[0] = '\0';
     g_virtual_ip[0] = '\0';
     g_virtual_ip_nbo = 0;
@@ -1598,7 +1616,7 @@ int dm_lan_relay_create(const char *username, const char *password,
 }
 
 int dm_lan_relay_join(const char *room_code, const char *username,
-                      const char *password)
+                      const char *password, int lc_version)
 {
     char user[LAN_MAX_USERNAME + 1], pass[65], hash[41];
     if (resolve_identity(username, password, user, pass, hash) != 0)
@@ -1606,14 +1624,15 @@ int dm_lan_relay_join(const char *room_code, const char *username,
     pthread_mutex_lock(&g_mu);
     snprintf(g_username, sizeof(g_username), "%s", user);
     snprintf(g_password, sizeof(g_password), "%s", pass);
+    g_lc_version = lc_version;
     pthread_mutex_unlock(&g_mu);
     char msg[2048];
-    if (build_join_msg(room_code, user, pass, msg, sizeof(msg)) != 0)
+    if (build_join_msg(room_code, user, pass, msg, sizeof(msg), lc_version) != 0)
         return -1;
     waiter_t w;
     int r = relay_sync_call("JOIN_OK", msg, LAN_SYNC_TIMEOUT_MS, &w);
     if (r != 0 && strcmp(w.fail_code, "challenge_expired") == 0) {
-        if (build_join_msg(room_code, user, pass, msg, sizeof(msg)) == 0)
+        if (build_join_msg(room_code, user, pass, msg, sizeof(msg), lc_version) == 0)
             r = relay_sync_call("JOIN_OK", msg, LAN_SYNC_TIMEOUT_MS, &w);
     }
     return r;
@@ -1714,6 +1733,7 @@ int dm_lan_relay_members_snapshot(lan_member_t *out, int max)
         if (adv_len > 0)
             memcpy(out[i].adv, g_members[i].adv, (size_t) adv_len);
         out[i].adv_len = adv_len;
+        out[i].lc_version = g_members[i].lc_version;
     }
     pthread_mutex_unlock(&g_mu);
     return n;

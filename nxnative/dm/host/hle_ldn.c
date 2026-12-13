@@ -274,6 +274,7 @@ static void relay_refresh_nodes(void) {
         memcpy(nd->user_name, members[i].username, sizeof(nd->user_name) - 1);
         nd->lc_version = 0;
         if (a.s_addr == g_ip) nd->lc_version = (int16_t)g_my_ver;
+        else if (members[i].lc_version != 0) nd->lc_version = (int16_t)members[i].lc_version;
         else for (int j = 0; j < LDN_NODES; j++) if (old[j].ipv4 == nd->ipv4) { nd->lc_version = old[j].lc_version; break; }
         count += nd->connected;
         /* The host member's advertise data is the network's. */
@@ -577,7 +578,7 @@ static Result ldn_connect(const ldn_info *ni, const ldn_secconf *sc, const ldn_u
         pthread_mutex_unlock(&g_lmu);
         char pass[65] = "";
         if (sc && sc->passphrase_size > 0) { int n = sc->passphrase_size < 64 ? sc->passphrase_size : 64; memcpy(pass, sc->passphrase, n); pass[n] = 0; }
-        if (dm_lan_relay_join(code, uc->user_name, pass[0] ? pass : NULL) != 0) { LOG("[RED] [lan] join room %s failed", code); return R_MITM(31); }
+        if (dm_lan_relay_join(code, uc->user_name, pass[0] ? pass : NULL, ver) != 0) { LOG("[RED] [lan] join room %s failed", code); return R_MITM(31); }
         /* Best effort: nudge the host with our endpoint so the punch can
          * start (B-line). The relay path works regardless. */
         char ep_host[65] = ""; int ep_port = 0; char mode[8] = "";

@@ -26,6 +26,9 @@
 
 #define ADV_LEN 372
 #define ADV_VERSION 8317
+/* The guest's lc_version: distinct from the host's 8317 so the host can
+ * tell whose version it is seeing in the member list. */
+#define GUEST_VERSION 8318
 
 /* The advertise payload pattern (same as ws_test's): (i*7+3)&0xff. */
 static void adv_fill(uint8_t *buf, size_t len)
@@ -156,12 +159,35 @@ static int run_host(void)
     }
     printf("[lan_relay_test] host: p2p state toward guest: %d (0 off, 3 failed)\n",
            (int) dm_lan_p2p_state("10.114.0.2"));
+    /* The guest's lc_version must reach the host's member list: the
+     * alpha10 device run showed the guest at lc_version 0 on the host
+     * (JOIN carried no lcVersion), so the host never progressed the
+     * session and the guest never replied. Retry briefly: the
+     * MEMBER_JOINED carrying it arrives just before the frames. */
+    int guest_ver = -1;
+    for (int attempt = 0; attempt < 10 && guest_ver != GUEST_VERSION; attempt++) {
+        lan_member_t members[LAN_MAX_MEMBERS];
+        int n = dm_lan_relay_members_snapshot(members, LAN_MAX_MEMBERS);
+        for (int i = 0; i < n; i++)
+            if (strcmp(members[i].username, "Guest") == 0)
+                guest_ver = members[i].lc_version;
+        if (guest_ver != GUEST_VERSION)
+            usleep(200000);
+    }
+    printf("[lan_relay_test] host: guest member lc_version %d (want %d)\n",
+           guest_ver, GUEST_VERSION);
+    fflush(stdout);
+    if (guest_ver != GUEST_VERSION) {
+        fprintf(stderr, "[lan_relay_test] host: guest lc_version wrong (%d, want %d)\n",
+                guest_ver, GUEST_VERSION);
+        return 1;
+    }
     return 0;
 }
 
 static int run_guest(const char *code)
 {
-    if (dm_lan_relay_join(code, "Guest", "testpw123") != 0) {
+    if (dm_lan_relay_join(code, "Guest", "testpw123", GUEST_VERSION) != 0) {
         fprintf(stderr, "[lan_relay_test] guest: join failed\n");
         return 1;
     }
