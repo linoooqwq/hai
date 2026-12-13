@@ -17,6 +17,8 @@
 
 #include "lan_relay.h"
 #include "ws_client.h"
+#include "stun_client.h"
+#include "punch_client.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -419,6 +421,8 @@ typedef struct {
     int endpoint_port;
     int rtt_ms;
     char mode[8]; /* "p2p" or "relay", as the relay last reported it */
+    struct punch_ctx punch; /* hole-punch machine for this peer (B-line) */
+    int punch_inited;       /* punch ctx initialized */
 } p2p_peer_t;
 
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -448,6 +452,41 @@ static int64_t g_last_seen_ms;
 static int g_seq;
 static p2p_peer_t g_peers[LAN_MAX_MEMBERS];
 static _Atomic int g_frames_dropped;
+
+/* P2P hole punching (B-line): one UDP socket for STUN, punch packets and
+ * direct game frames -- they must all leave from the same local port, or
+ * the router hands them different public mappings. The socket is created
+ * when the first punch attempt is armed and polled by the relay thread
+ * once STUN is done (while the STUN helper owns recvfrom on it, the relay
+ * thread must not steal its responses). */
+static int g_p2p_fd = -1;
+static char g_our_endpoint_host[65]; /* our public endpoint, once STUN succeeds */
+static int g_our_endpoint_port;
+static char g_our_nat[32];
+static int g_stun_started;           /* STUN helper thread spawned */
+static int g_stun_done;              /* STUN finished (success or failure) */
+static int g_p2p_unavailable;        /* STUN failed or symmetric NAT: relay only */
+static unsigned g_stun_gen;          /* STUN generation: a stale helper's result is dropped */
+/* Punch packets that arrived before their sender's PEER_ENDPOINT did:
+ * the peer already proved the path, so the attempt goes direct at once. */
+static struct {
+    char host[65];
+    int port;
+    int64_t at_ms;
+} g_pending_punch[LAN_MAX_MEMBERS];
+
+/* P2P helpers (implemented at the end of this file). */
+static int dm_lan_p2p_enabled(void);
+static int p2p_send_cb(void *ctx, const void *data, size_t len, uint32_t ip, uint16_t port);
+static int p2p_ensure_socket_locked(void);
+static void p2p_kick_stun_locked(void);
+static void maybe_start_punch_locked(p2p_peer_t *peer);
+static void p2p_reset_locked(void);
+static void p2p_drain_socket(void);
+static void p2p_tick_all(void);
+static p2p_peer_t *peer_find_by_endpoint(const char *host, int port);
+static int peer_endpoint_locked(p2p_peer_t *peer, char *host_out, size_t host_cap,
+                                int *port_out);
 
 static void set_nonblock(int fd)
 {
@@ -756,6 +795,14 @@ static void dispatch_control(const char *text)
             g_waiter.result = 0;
             pthread_cond_broadcast(&g_cond);
         }
+        /* We are in a room: probe our public endpoint for hole punching
+         * (once per process; the STUN thread reports it and starts the
+         * punch for every peer whose endpoint is already known). If the
+         * probe already finished, re-report the endpoint so the new
+         * room's members learn it. */
+        p2p_kick_stun_locked();
+        if (g_stun_done && g_our_endpoint_host[0])
+            dm_lan_relay_report_endpoint(g_our_endpoint_host, g_our_endpoint_port, g_our_nat);
     } else if (strcmp(type, "JOIN_FAIL") == 0) {
         char fail_code[32] = "", phase[16] = "";
         json_get_str(text, "code", fail_code, sizeof(fail_code));
@@ -793,6 +840,7 @@ static void dispatch_control(const char *text)
             g_virtual_ip[0] = '\0';
             g_virtual_ip_nbo = 0;
             g_n_members = 0;
+            p2p_reset_locked();
             waiter_fail_locked();
         }
     } else if (strcmp(type, "SCAN_RESP") == 0) {
@@ -824,6 +872,8 @@ static void dispatch_control(const char *text)
             snprintf(m->endpoint_host, sizeof(m->endpoint_host), "%s", peer->endpoint_host);
             m->endpoint_port = peer->endpoint_port;
         }
+        if (peer)
+            maybe_start_punch_locked(peer);
         if (g_waiter.active && !g_waiter.done &&
             strcmp(g_waiter.want, "CONNECT_OK") == 0) {
             snprintf(g_waiter.target_host, sizeof(g_waiter.target_host), "%s",
@@ -838,6 +888,13 @@ static void dispatch_control(const char *text)
         lan_member_t members[LAN_MAX_MEMBERS];
         int n = parse_members(text, members, LAN_MAX_MEMBERS);
         members_set(members, n);
+        /* A member's public endpoint may have arrived with the sync:
+         * start the punch toward anyone we can now reach. */
+        for (int i = 0; i < n; i++) {
+            p2p_peer_t *peer = peer_get(members[i].virtual_ip);
+            if (peer)
+                maybe_start_punch_locked(peer);
+        }
         if (g_waiter.active && !g_waiter.done &&
             strcmp(g_waiter.want, "SYNC") == 0) {
             memcpy(g_waiter.members, members, sizeof(members));
@@ -867,6 +924,8 @@ static void dispatch_control(const char *text)
                 m->endpoint_port = (int) port;
             }
             LAN_LOG("peer endpoint: %s (%s) at %s:%d", username, vip, host, (int) port);
+            if (peer)
+                maybe_start_punch_locked(peer);
         }
     } else if (strcmp(type, "HEARTBEAT") == 0) {
         /* Ack; liveness is updated for every message already. */
@@ -1208,11 +1267,23 @@ static void *relay_thread(void *arg)
             first = 0;
         }
         while (g_running && g_transport_up) {
-            struct pollfd p[2];
+            struct pollfd p[3];
             int wfd = g_ws >= 0 ? ws_poll_fd(g_ws) : -1;
             p[0] = (struct pollfd){wfd, POLLIN, 0};
             p[1] = (struct pollfd){g_pipe_out[0], POLLIN, 0};
-            int r = poll(p, 2, 100);
+            int np = 2;
+            /* The P2P socket joins the poll set only once STUN is done:
+             * while the STUN helper owns recvfrom on it, this thread must
+             * not steal its responses. The 100 ms timeout is also the
+             * punch tick: it paces the 10 Hz punch packets. */
+            pthread_mutex_lock(&g_mu);
+            int p2p_fd = (g_stun_done && g_p2p_fd >= 0) ? g_p2p_fd : -1;
+            pthread_mutex_unlock(&g_mu);
+            if (p2p_fd >= 0) {
+                p[2] = (struct pollfd){p2p_fd, POLLIN, 0};
+                np = 3;
+            }
+            int r = poll(p, np, 100);
             if (r > 0) {
                 if (p[0].revents & (POLLIN | POLLERR | POLLHUP)) {
                     if (relay_drain_ws() < 0)
@@ -1220,7 +1291,10 @@ static void *relay_thread(void *arg)
                 }
                 if (p[1].revents & POLLIN)
                     relay_drain_out_pipe();
+                if (np == 3 && (p[2].revents & (POLLIN | POLLERR | POLLHUP)))
+                    p2p_drain_socket();
             }
+            p2p_tick_all();
             int64_t now = lan_now_ms();
             if (now >= next_heartbeat) {
                 char hb[64];
@@ -1397,7 +1471,11 @@ void dm_lan_relay_stop(void)
     g_n_members = 0;
     g_start_done = 0;
     g_start_result = 0;
-    memset(g_peers, 0, sizeof(g_peers));
+    p2p_reset_locked();
+    if (g_p2p_fd >= 0) {
+        close(g_p2p_fd);
+        g_p2p_fd = -1;
+    }
     pthread_mutex_unlock(&g_mu);
     if (ws >= 0)
         ws_close(ws);
@@ -1473,6 +1551,7 @@ int dm_lan_relay_leave(void)
     g_virtual_ip[0] = '\0';
     g_virtual_ip_nbo = 0;
     g_n_members = 0;
+    p2p_reset_locked();
     pthread_mutex_unlock(&g_mu);
     return 0;
 }
@@ -1615,17 +1694,48 @@ int dm_lan_relay_recv_pipe(void)
 /* ------------------------------------------------------------------ */
 /* P2P hole punching (B-line integration point)                       */
 /*                                                                     */
-/* The signaling is wired here; the punch mechanics are not. The      */
-/* STUN client lives in the B-line branch (lan/punch); until it is     */
-/* wired in, dm_lan_p2p_start() returns -1 and all game traffic goes   */
-/* through the relay, which is the correct fallback anyway.            */
+/* The signaling is wired here; the punch mechanics live in            */
+/* stun_client.c (public endpoint + NAT type) and punch_client.c       */
+/* (the punch state machine). One UDP socket carries all three: the    */
+/* STUN probe, the punch packets and the direct game frames must all   */
+/* leave from the same local port, or the router hands them different  */
+/* public mappings. Until a punch succeeds, all game traffic goes      */
+/* through the relay -- the fallback is automatic because the relay    */
+/* keeps forwarding either way.                                        */
+/*                                                                     */
+/* Flow: dm_lan_p2p_start() arms the attempt (the STUN probe runs in   */
+/* a helper thread and reports our endpoint with ENDPOINT); the relay  */
+/* thread delivers the peer's endpoint (PEER_ENDPOINT / CONNECT_OK /   */
+/* SYNC) and maybe_start_punch_locked() starts the punch once both      */
+/* endpoints are known. The relay thread polls the P2P socket, feeds   */
+/* punch packets to the state machine, and injects direct game frames  */
+/* into the inbound pipe exactly like relayed ones.                    */
 /* ------------------------------------------------------------------ */
 
 int dm_lan_p2p_start(const char *peer_ip)
 {
-    (void) peer_ip;
-    LAN_LOG("hole punching is not wired in yet (B-line owns the STUN client); staying on the relay");
-    return -1;
+    if (!dm_lan_p2p_enabled()) {
+        LAN_LOG("hole punching is off (DM_LAN_P2P=0); staying on the relay");
+        return -1;
+    }
+    pthread_mutex_lock(&g_mu);
+    if (!g_started || !g_transport_up) {
+        pthread_mutex_unlock(&g_mu);
+        return -1;
+    }
+    if (p2p_ensure_socket_locked() != 0) {
+        pthread_mutex_unlock(&g_mu);
+        return -1;
+    }
+    p2p_peer_t *peer = peer_get(peer_ip);
+    if (!peer) {
+        pthread_mutex_unlock(&g_mu);
+        return -1;
+    }
+    p2p_kick_stun_locked();
+    maybe_start_punch_locked(peer);
+    pthread_mutex_unlock(&g_mu);
+    return 0;
 }
 
 lan_p2p_state_t dm_lan_p2p_state(const char *peer_ip)
@@ -1665,24 +1775,90 @@ int dm_lan_p2p_send_udp(const char *peer_ip,
                         uint16_t src_port, uint16_t dst_port,
                         const void *data, size_t len)
 {
-    (void) peer_ip;
-    (void) src_port;
-    (void) dst_port;
-    (void) data;
-    (void) len;
-    /* No direct socket yet: B-line owns the punch socket. */
-    return -1;
+    pthread_mutex_lock(&g_mu);
+    p2p_peer_t *peer = peer_find(peer_ip);
+    int fd = g_p2p_fd;
+    char host[65] = "";
+    int port = 0;
+    int up = peer && peer->state == LAN_P2P_UP &&
+             peer_endpoint_locked(peer, host, sizeof(host), &port) == 0;
+    uint32_t src_ip = g_virtual_ip_nbo;
+    pthread_mutex_unlock(&g_mu);
+    if (!up || fd < 0 || !host[0] || !port)
+        return -1;
+    struct in_addr dst_a;
+    if (inet_pton(AF_INET, peer_ip, &dst_a) != 1)
+        return -1;
+    uint8_t frame[LAN_MAX_FRAME];
+    int flen = dm_lan_frame_encode(src_ip, dst_a.s_addr, src_port, dst_port,
+                                   data, len, frame, sizeof(frame));
+    if (flen < 0)
+        return -1;
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof(a));
+    a.sin_family = AF_INET;
+    if (inet_pton(AF_INET, host, &a.sin_addr) != 1)
+        return -1;
+    a.sin_port = htons((uint16_t) port);
+    ssize_t n = sendto(fd, frame, (size_t) flen, 0, (struct sockaddr *) &a, sizeof(a));
+    return n == flen ? (int) len : -1;
 }
 
 int dm_lan_p2p_on_packet(const uint8_t *data, size_t len,
                          const char *src_host, int src_port)
 {
-    (void) src_host;
-    (void) src_port;
-    /* Punch packets start with the NX2A-PUNCH magic (plan section 4.6). */
-    if (len >= 10 && memcmp(data, "NX2A-PUNCH", 10) == 0)
+    if (len < 10 || memcmp(data, "NX2A-PUNCH", 10) != 0)
+        return 0;
+    struct in_addr src_a;
+    if (inet_pton(AF_INET, src_host, &src_a) != 1)
+        return 1;   /* a punch packet from an unparsable address: consume it */
+    int64_t now = lan_now_ms();
+    pthread_mutex_lock(&g_mu);
+    p2p_peer_t *peer = peer_find_by_endpoint(src_host, src_port);
+    if (!peer) {
+        /* No peer matches this endpoint yet: the peer punched before its
+         * PEER_ENDPOINT reached us. Remember it; maybe_start_punch picks
+         * it up and goes direct without a redundant attempt. */
+        for (int i = 0; i < LAN_MAX_MEMBERS; i++) {
+            if (!g_pending_punch[i].host[0] ||
+                (strcmp(g_pending_punch[i].host, src_host) == 0 &&
+                 g_pending_punch[i].port == src_port)) {
+                snprintf(g_pending_punch[i].host, sizeof(g_pending_punch[i].host), "%s", src_host);
+                g_pending_punch[i].port = src_port;
+                g_pending_punch[i].at_ms = now;
+                break;
+            }
+        }
+        pthread_mutex_unlock(&g_mu);
         return 1;
-    return 0;
+    }
+    char vip[16] = "";
+    snprintf(vip, sizeof(vip), "%s", peer->peer_ip);
+    int became_direct = 0;
+    int rtt = 0;
+    if (peer->state == LAN_P2P_TRYING || peer->state == LAN_P2P_OFF) {
+        if (!peer->punch_inited) {
+            uint32_t node_id = g_virtual_ip_nbo ? (ntohl(g_virtual_ip_nbo) & 0xff) : 0;
+            punch_init(&peer->punch, node_id, p2p_send_cb, NULL);
+            peer->punch_inited = 1;
+        }
+        punch_on_packet(&peer->punch, data, len, src_a.s_addr, (uint16_t) src_port, now);
+        if (peer->punch.state == PUNCH_DIRECT) {
+            peer->state = LAN_P2P_UP;
+            rtt = (int) (now - peer->punch.started_ms);
+            peer->rtt_ms = rtt;
+            snprintf(peer->mode, sizeof(peer->mode), "p2p");
+            became_direct = 1;
+        }
+    } else if (peer->state == LAN_P2P_UP) {
+        /* Stray punch packets after success: consume them and refresh
+         * the silence timer so the path is not dropped mid-game. */
+        punch_on_packet(&peer->punch, data, len, src_a.s_addr, (uint16_t) src_port, now);
+    }
+    pthread_mutex_unlock(&g_mu);
+    if (became_direct)
+        dm_lan_relay_punch_result(vip, 1, rtt);
+    return 1;
 }
 
 int dm_lan_relay_report_endpoint(const char *host, int port, const char *nat_type)
@@ -1729,4 +1905,334 @@ int dm_lan_relay_punch_result(const char *peer_ip, int ok, int rtt_ms)
     if (n <= 0 || (size_t) n >= sizeof(msg))
         return -1;
     return relay_send_text(msg);
+}
+
+/* ------------------------------------------------------------------ */
+/* P2P helpers (B-line)                                                */
+/*                                                                     */
+/* All *_locked helpers run with g_mu held. The punch send callback    */
+/* deliberately takes no lock: punch_tick runs with g_mu held, so a    */
+/* lock there would deadlock; g_p2p_fd is only ever assigned once at   */
+/* creation and cleared in dm_lan_relay_stop() after the relay thread  */
+/* has been joined, so a plain read is safe.                           */
+/* ------------------------------------------------------------------ */
+
+/* P2P on/off switch: DM_LAN_P2P=0 disables hole punching (relay only).
+ * Default on. Read once, like dm_lan_relay_on(). */
+static int dm_lan_p2p_enabled(void)
+{
+    static int enabled = -1;
+    if (enabled < 0) {
+        const char *v = getenv("DM_LAN_P2P");
+        enabled = !v || *v != '0';
+        if (!enabled)
+            LAN_LOG("hole punching is off (DM_LAN_P2P=0)");
+    }
+    return enabled;
+}
+
+/* Create the P2P UDP socket (bound to an ephemeral port) if needed. */
+static int p2p_ensure_socket_locked(void)
+{
+    if (g_p2p_fd >= 0)
+        return 0;
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0)
+        return -1;
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof(a));
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_ANY);
+    a.sin_port = 0;
+    if (bind(fd, (struct sockaddr *) &a, sizeof(a)) != 0) {
+        close(fd);
+        return -1;
+    }
+    set_nonblock(fd);
+    g_p2p_fd = fd;
+    return 0;
+}
+
+/* Send one punch packet to the peer's public endpoint, on the P2P socket.
+ * This is the punch machine's send callback (see punch_client.h). */
+static int p2p_send_cb(void *ctx, const void *data, size_t len, uint32_t ip, uint16_t port)
+{
+    (void) ctx;
+    int fd = g_p2p_fd;   /* plain read: see the section header above */
+    if (fd < 0)
+        return -1;
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof(a));
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = ip;
+    a.sin_port = htons(port);
+    ssize_t n = sendto(fd, data, len, 0, (struct sockaddr *) &a, sizeof(a));
+    return n == (ssize_t) len ? 0 : -1;
+}
+
+/* Find the peer whose public endpoint matches host:port (peer record
+ * first, member list as fallback). g_mu held. */
+static p2p_peer_t *peer_find_by_endpoint(const char *host, int port)
+{
+    for (int i = 0; i < LAN_MAX_MEMBERS; i++) {
+        if (!g_peers[i].peer_ip[0])
+            continue;
+        if (g_peers[i].endpoint_host[0] &&
+            strcmp(g_peers[i].endpoint_host, host) == 0 &&
+            g_peers[i].endpoint_port == port)
+            return &g_peers[i];
+        member_state_t *m = member_find_ip(g_peers[i].peer_ip);
+        if (m && m->endpoint_host[0] &&
+            strcmp(m->endpoint_host, host) == 0 &&
+            m->endpoint_port == port)
+            return &g_peers[i];
+    }
+    return NULL;
+}
+
+/* Resolve a peer's public endpoint (peer record first, member list as
+ * fallback). Returns 0 on success. g_mu held. */
+static int peer_endpoint_locked(p2p_peer_t *peer, char *host_out, size_t host_cap,
+                                int *port_out)
+{
+    if (peer->endpoint_host[0]) {
+        snprintf(host_out, host_cap, "%s", peer->endpoint_host);
+        if (port_out)
+            *port_out = peer->endpoint_port;
+        return 0;
+    }
+    member_state_t *m = member_find_ip(peer->peer_ip);
+    if (m && m->endpoint_host[0]) {
+        snprintf(host_out, host_cap, "%s", m->endpoint_host);
+        if (port_out)
+            *port_out = m->endpoint_port;
+        return 0;
+    }
+    return -1;
+}
+
+/* Reset all punch state (room left or closed). The socket stays open for
+ * the next room. g_mu held. */
+static void p2p_reset_locked(void)
+{
+    memset(g_peers, 0, sizeof(g_peers));
+    memset(g_pending_punch, 0, sizeof(g_pending_punch));
+    g_our_endpoint_host[0] = '\0';
+    g_our_endpoint_port = 0;
+    g_our_nat[0] = '\0';
+    g_stun_started = 0;
+    g_stun_done = 0;
+    g_p2p_unavailable = 0;
+    /* Bump the generation so a STUN helper still running from the old
+     * session drops its result instead of reporting a stale endpoint. */
+    g_stun_gen++;
+}
+
+/* Start the punch toward a peer once both endpoints are known. Called
+ * whenever a piece arrives: our STUN result, the peer's endpoint
+ * (PEER_ENDPOINT / CONNECT_OK / SYNC), or an explicit dm_lan_p2p_start().
+ * No-ops unless everything is in place. g_mu held. */
+static void maybe_start_punch_locked(p2p_peer_t *peer)
+{
+    if (!peer || !dm_lan_p2p_enabled() || g_p2p_unavailable)
+        return;
+    if (peer->state != LAN_P2P_OFF)
+        return;   /* already trying, up, or failed */
+    if (!g_stun_done || !g_our_endpoint_host[0])
+        return;   /* STUN still running: the STUN thread retries this peer */
+    char host[65];
+    int port = 0;
+    if (peer_endpoint_locked(peer, host, sizeof(host), &port) != 0 ||
+        !host[0] || !port)
+        return;   /* no peer endpoint yet */
+    if (p2p_ensure_socket_locked() != 0) {
+        peer->state = LAN_P2P_FAILED;
+        return;
+    }
+    int64_t now = lan_now_ms();
+    if (!peer->punch_inited) {
+        /* Node id for the punch packet: the last octet of our virtual IP
+         * (host .1, guest .2, ...): unique per room member, no LDN state. */
+        uint32_t node_id = g_virtual_ip_nbo ? (ntohl(g_virtual_ip_nbo) & 0xff) : 0;
+        punch_init(&peer->punch, node_id, p2p_send_cb, NULL);
+        peer->punch_inited = 1;
+    }
+    struct in_addr a;
+    if (inet_pton(AF_INET, host, &a) != 1)
+        return;
+    /* The peer may have punched us before we knew its endpoint: its
+     * punch packet is in the pending list, so the path is already
+     * proven. Start the machine anyway (it sends our punch packet back:
+     * the peer needs one to confirm its own direction), then mark the
+     * path up at once instead of waiting for a second packet. */
+    for (int i = 0; i < LAN_MAX_MEMBERS; i++) {
+        if (g_pending_punch[i].host[0] &&
+            strcmp(g_pending_punch[i].host, host) == 0 &&
+            g_pending_punch[i].port == port &&
+            now - g_pending_punch[i].at_ms < 30000) {
+            if (punch_start(&peer->punch, a.s_addr, (uint16_t) port, now) == 0) {
+                peer->punch.state = PUNCH_DIRECT;
+                peer->punch.last_direct_rx_ms = now;
+                peer->state = LAN_P2P_UP;
+                peer->rtt_ms = (int) (now - g_pending_punch[i].at_ms);
+                snprintf(peer->mode, sizeof(peer->mode), "p2p");
+                LAN_LOG("punch ok: direct path to %s (peer punched first)", peer->peer_ip);
+                dm_lan_relay_punch_result(peer->peer_ip, 1, peer->rtt_ms);
+            } else {
+                peer->state = LAN_P2P_FAILED;
+            }
+            g_pending_punch[i].host[0] = '\0';
+            return;
+        }
+    }
+    if (punch_start(&peer->punch, a.s_addr, (uint16_t) port, now) == 0)
+        peer->state = LAN_P2P_TRYING;
+    else
+        peer->state = LAN_P2P_FAILED;
+}
+
+/* STUN probe thread: runs the probe on a dup of the P2P socket (the relay
+ * thread keeps polling the original, and dm_lan_relay_stop() can close it
+ * without pulling the socket out from under the probe), reports our public
+ * endpoint, then starts the punch for every peer whose endpoint is known.
+ * Symmetric NAT and STUN failure both mean relay-only for this session. */
+static void *p2p_stun_thread(void *arg)
+{
+    int fd = (int) (intptr_t) arg;
+    unsigned gen = 0;
+    pthread_mutex_lock(&g_mu);
+    gen = g_stun_gen;
+    pthread_mutex_unlock(&g_mu);
+    pthread_setname_np(pthread_self(), "lan-p2p-stun");
+    struct stun_info info;
+    int r = stun_detect_on_fd(fd, &info, 5000);
+    close(fd);
+    pthread_mutex_lock(&g_mu);
+    if (gen != g_stun_gen) {
+        /* A room was left (or the relay stopped) while we probed: this
+         * result belongs to a dead session. Drop it. */
+        pthread_mutex_unlock(&g_mu);
+        return NULL;
+    }
+    g_stun_done = 1;
+    if (r == 0 && info.nat_type != STUN_NAT_SYMMETRIC &&
+        info.nat_type != STUN_NAT_UNKNOWN) {
+        snprintf(g_our_endpoint_host, sizeof(g_our_endpoint_host), "%s", info.public_ip_str);
+        g_our_endpoint_port = info.public_port;
+        snprintf(g_our_nat, sizeof(g_our_nat), "%s", stun_nat_type_name(info.nat_type));
+        /* Report before starting punches: the relay forwards it as
+         * PEER_ENDPOINT, so the peer can punch back. */
+        dm_lan_relay_report_endpoint(g_our_endpoint_host, g_our_endpoint_port, g_our_nat);
+        for (int i = 0; i < LAN_MAX_MEMBERS; i++)
+            if (g_peers[i].peer_ip[0])
+                maybe_start_punch_locked(&g_peers[i]);
+    } else {
+        g_p2p_unavailable = 1;
+        for (int i = 0; i < LAN_MAX_MEMBERS; i++)
+            if (g_peers[i].peer_ip[0] && g_peers[i].state == LAN_P2P_OFF)
+                g_peers[i].state = LAN_P2P_FAILED;
+        LAN_LOG("hole punching unavailable (%s); staying on the relay",
+                r == 0 ? "symmetric NAT" : "STUN failed");
+    }
+    pthread_mutex_unlock(&g_mu);
+    return NULL;
+}
+
+/* Spawn the STUN helper once per session (no-op when already running or
+ * when hole punching is off). g_mu held. */
+static void p2p_kick_stun_locked(void)
+{
+    if (!dm_lan_p2p_enabled() || g_stun_started)
+        return;
+    if (p2p_ensure_socket_locked() != 0) {
+        g_p2p_unavailable = 1;
+        return;
+    }
+    int fd = dup(g_p2p_fd);
+    if (fd < 0) {
+        g_p2p_unavailable = 1;
+        return;
+    }
+    g_stun_gen++;
+    pthread_t th;
+    if (pthread_create(&th, NULL, p2p_stun_thread, (void *) (intptr_t) fd) != 0) {
+        close(fd);
+        g_p2p_unavailable = 1;
+        return;
+    }
+    pthread_detach(th);
+    g_stun_started = 1;
+}
+
+/* Drain the P2P socket (relay thread only, after STUN is done). Punch
+ * packets go to the state machine; anything else is a direct game frame
+ * and is injected into the inbound pipe exactly like a relayed one. */
+static void p2p_drain_socket(void)
+{
+    int fd;
+    pthread_mutex_lock(&g_mu);
+    fd = g_p2p_fd;
+    pthread_mutex_unlock(&g_mu);
+    if (fd < 0)
+        return;
+    for (int i = 0; i < 32; i++) {
+        uint8_t buf[2048];
+        struct sockaddr_in from;
+        socklen_t fl = sizeof(from);
+        ssize_t n = recvfrom(fd, buf, sizeof(buf), 0, (struct sockaddr *) &from, &fl);
+        if (n <= 0)
+            return;
+        char src_host[65] = "";
+        struct in_addr a = { from.sin_addr.s_addr };
+        inet_ntop(AF_INET, &a, src_host, sizeof(src_host));
+        int src_port = ntohs(from.sin_port);
+        if (dm_lan_p2p_on_packet(buf, (size_t) n, src_host, src_port) == 1)
+            continue;
+        /* A late STUN response looks like a malformed frame; drop it quietly. */
+        if (n >= 20 && buf[0] == 0x01 && buf[1] == 0x01 &&
+            memcmp(buf + 4, "\x21\x12\xa4\x42", 4) == 0)
+            continue;
+        pthread_mutex_lock(&g_mu);
+        p2p_peer_t *peer = peer_find_by_endpoint(src_host, src_port);
+        if (peer && peer->state == LAN_P2P_UP)
+            punch_note_direct(&peer->punch, lan_now_ms());
+        pthread_mutex_unlock(&g_mu);
+        dispatch_binary(buf, (size_t) n);
+    }
+}
+
+/* Tick every punch machine (relay thread, about every 100 ms). A timed-out
+ * attempt and a direct path gone silent both fall back to the relay, and
+ * the peer is told with PUNCH_FAIL. The sends happen after the lock is
+ * released (they take the WS send mutex, never g_mu). */
+static void p2p_tick_all(void)
+{
+    pthread_mutex_lock(&g_mu);
+    if (!g_stun_done) {
+        pthread_mutex_unlock(&g_mu);
+        return;
+    }
+    int64_t now = lan_now_ms();
+    char failed[LAN_MAX_MEMBERS][16];
+    int n_failed = 0;
+    for (int i = 0; i < LAN_MAX_MEMBERS; i++) {
+        p2p_peer_t *peer = &g_peers[i];
+        if (!peer->peer_ip[0] || !peer->punch_inited)
+            continue;
+        if (peer->state != LAN_P2P_TRYING && peer->state != LAN_P2P_UP)
+            continue;
+        enum punch_state s = punch_tick(&peer->punch, now);
+        if (s == PUNCH_RELAY) {
+            peer->state = LAN_P2P_FAILED;
+            snprintf(peer->mode, sizeof(peer->mode), "relay");
+            snprintf(failed[n_failed], sizeof(failed[n_failed]), "%s", peer->peer_ip);
+            n_failed++;
+        }
+    }
+    for (int i = 0; i < LAN_MAX_MEMBERS; i++)
+        if (g_pending_punch[i].host[0] && now - g_pending_punch[i].at_ms >= 30000)
+            g_pending_punch[i].host[0] = '\0';
+    pthread_mutex_unlock(&g_mu);
+    for (int i = 0; i < n_failed; i++)
+        dm_lan_relay_punch_result(failed[i], 0, 0);
 }

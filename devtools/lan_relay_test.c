@@ -94,6 +94,8 @@ static int run_host(void)
         return 1;
     }
     printf("[lan_relay_test] host: frame OK\n");
+    printf("[lan_relay_test] host: p2p state toward guest: %d (0 off, 3 failed)\n",
+           (int) dm_lan_p2p_state("10.114.0.2"));
     return 0;
 }
 
@@ -152,6 +154,15 @@ static int run_guest(const char *code)
         return 1;
     }
     printf("[lan_relay_test] guest: connect to Host: mode %s, endpoint %s:%d\n", mode, ep_host, ep_port);
+    fflush(stdout);
+
+    /* Arm the punch toward the host (what hle_ldn.c's Connect does). On
+     * this VM STUN fails (the sandbox blocks UDP), so no punch starts
+     * and the frame below still goes through the relay -- that fallback
+     * is the point. On a real network the state goes UP here. */
+    if (dm_lan_p2p_start(host_ip) == 0)
+        printf("[lan_relay_test] guest: punch armed toward %s, state %d\n",
+               host_ip, (int) dm_lan_p2p_state(host_ip));
     fflush(stdout);
 
     struct in_addr src_a, dst_a;

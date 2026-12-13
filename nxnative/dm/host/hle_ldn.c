@@ -548,6 +548,13 @@ static Result ldn_connect(const ldn_info *ni, const ldn_secconf *sc, const ldn_u
         char ep_host[65] = ""; int ep_port = 0; char mode[8] = "";
         if (dm_lan_relay_connect_peer(ni->ldn.nodes[0].user_name, ep_host, sizeof(ep_host), &ep_port, mode, sizeof(mode)) == 0)
             LOG("[lan] connect to %s: mode %s, peer endpoint %s:%d", ni->ldn.nodes[0].user_name, mode, ep_host, ep_port);
+        /* Arm the punch toward the host: STUN runs in the background and
+         * the attempt starts once both endpoints are known; the relay
+         * path carries the game either way. */
+        char host_vip[16] = "";
+        struct in_addr ha = { htonl(ni->ldn.nodes[0].ipv4) };
+        if (inet_ntop(AF_INET, &ha, host_vip, sizeof host_vip) != NULL)
+            dm_lan_p2p_start(host_vip);
         pthread_mutex_lock(&g_lmu);
         g_ip = dm_lan_relay_virtual_ip(); g_mask = dm_lan_relay_virtual_mask();
         g_my_ver = ver;
