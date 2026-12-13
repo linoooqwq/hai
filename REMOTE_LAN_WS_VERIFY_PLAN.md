@@ -255,6 +255,14 @@
 - VM 验证：原生 gcc `-Wall -Wextra` 零警告；NDK r27c arm64 交叉编译通过；`ws_client_test` 三路全过——Node WSS（binary 回显）、小写头名+分片 binary 回显、先 greeting 再分片 text 回显（76/1152 字节逐字节回显 + 文本回显，退出 0）。测试里还修了一个真 bug：对端发 close_notify 时 `ws_recv` 原先直接返回 -1、丢掉了已读进缓冲区的最后一条消息，现改为先解析缓冲、再报关闭。
 - 另记（留给下一步 `lan_relay.c` 的决策点）：总方案 §3.3/§4.2 写的控制消息（小写 `join_ok`/`create_ok`、SCAN_RESP 带 base64 `ldn_info`、SYNC 带 `networkInfo`、CONNECT 带 `nodeInfo`）与已上线中继的实际协议（`relay-protocol.ts`，全大写 `CREATE_OK`/`JOIN_OK`，SCAN_RESP 只返回房间摘要、SYNC 只带房间状态、数据帧协议字节是 `0x11` 而非方案写的 `0x01`、数据负载上限 76 字节）对不上，中继里根本没有 `ldn_info` 传输。`lan_relay.c` 动手前须先定：Scan/Connect/SyncNetwork（1152 字节）怎么走——本地按房间成员合成 `ldn_info`、还是给中继补控制消息类型。`ws_client.c` 本身与协议无关，不受影响。
 
+### 16.7 房主广告数据 + lc_version 经中继传给客人（2026-12-13，第二阶段修）
+
+- 背景：重 port 后房主能建房（room 4SM4TH，CREATE_OK，10.114.0.1），客人 Scan 回 1 个网络、1 个匹配，但游戏不 Join、列表看不到人。原因：中继合成的房间信息里 adv 和 lc_version 都是 0；房主日志证实建房后两次 SetAdvertiseData 各 372 字节都成功，建房时 lc_version 8317。本地直连这两项是真值。
+- 协议（与中继端同一份规格，`relay-protocol.ts`，字段 camelCase）：CREATE 加 `"lcVersion"`；新消息 ADV `{"type":"ADV","dataHex":"<小写 hex>"}`（≤384 字节，≤768 hex 字符），每次 SetAdvertiseData 发一次，后发覆盖前发，不等回包；SCAN_RESP 房间加 `hostAdvHex`、`lcVersion`；SYNC 成员加 `advHex`。中继端并行改（`relay.ts`：Member.advHex、Room.lcVersion、handleAdv 校验后静默忽略坏值、SCAN_RESP/SYNC 视图带上新字段）。
+- 客户端改动（commit `5c075a14`）：`lan_relay.h/.c`——`lan_room_t` 加 host_adv/host_adv_len/lc_version，`lan_member_t` 加 adv/adv_len；`dm_lan_relay_create` 加 lc_version 参数（CREATE 消息带上）；新增 `dm_lan_relay_advertise`（fire-and-forget，走 `relay_send_text`，不进房间/传输未起时返回 -1）；新增 `dm_hex_encode`/`dm_hex_decode`（小写编码、解码接受大小写）；`parse_rooms`/`parse_member_obj` 解析新字段，对象缓冲从 1024 扩到 2048（一个带 768 字符 advHex 的对象约 950 字节）；成员表（members_set/member_upsert/快照）同步 adv。`hle_ldn.c`——`ldn_create` 传 `nc->lc_version`，建房后把建房前已设的 adv 补发一次；`ldn_adv` 在中继开着时每次调 `dm_lan_relay_advertise`（best effort，不影响本地调用结果）；`relay_synthesize_info` 用 hostAdvHex 填 adv、lcVersion 填 nodes[0].lc_version（旧“adv_size=0 Phase 1 限制”已解除）；`relay_refresh_nodes` 里客人用房主成员的 adv 更新房内 NetworkInfo（房主自己的 adv 以本地为准，不从快照回写，防旧值覆盖新值）。`ldn_node` 本身没有 adv 字段，成员 adv 只存在快照里，房内 NetworkInfo 只有一份 adv（房主的）。
+- 测试：`devtools/lan_hex_test.c` 19/19 过（全字节往返、空串、大小写解码、奇长/非法字符/容量拒绝、384 字节上限）；本地中继端到端（重建后的 dist，relay.test.js 21/21 过）——房 QX6YU9，房主 CREATE lcVersion 8317 + ADV 372 字节，客人 Scan 见 adv 372 字节逐字节对、lc_version 8317，Join 成功，SYNC 成员 adv 与快照 adv 都对，16 字节帧到房主，两端退出 0。gcc `-Wall -Wextra`：仅剩 B 线 `p2p_tick_all` 的旧 truncation 警告，无新增；NDK r27c arm64 链接通过。
+- 注意：本地测试用的 dist 是中继端并行改动编译出的产物（`relay.ts` 未提交的改动），客户端没动中继源码；部署仍由中继端负责。
+
 ### 16.6 自检清单（Self-verification checklist）
 
 编写完本文档后，确认：

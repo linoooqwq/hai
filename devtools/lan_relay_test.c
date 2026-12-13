@@ -7,6 +7,12 @@
  * on the inbound pipe. The guest joins, scans, syncs members, and sends
  * that frame (16 bytes, "hello from guest") to the host's virtual IP.
  * Exit code 0 on success. The password is a throwaway test value.
+ *
+ * Advertise data: the host creates with lcVersion 8317 and advertises a
+ * 372-byte payload (the size the Rockman EXE host sends). The guest
+ * checks the room it scans carries adv_size 372, the bytes byte-for-byte
+ * and lc_version 8317, and that the host member's SYNC entry and the
+ * member snapshot carry the same advertise data.
  */
 
 #include <stdio.h>
@@ -17,6 +23,25 @@
 #include <arpa/inet.h>
 
 #include "lan_relay.h"
+
+#define ADV_LEN 372
+#define ADV_VERSION 8317
+
+/* The advertise payload pattern (same as ws_test's): (i*7+3)&0xff. */
+static void adv_fill(uint8_t *buf, size_t len)
+{
+    for (size_t i = 0; i < len; i++)
+        buf[i] = (uint8_t) ((i * 7 + 3) & 0xff);
+}
+
+static int adv_check(const uint8_t *buf, int len)
+{
+    if (len != ADV_LEN)
+        return -1;
+    uint8_t want[ADV_LEN];
+    adv_fill(want, ADV_LEN);
+    return memcmp(buf, want, ADV_LEN) == 0 ? 0 : -1;
+}
 
 static int read_exact(int fd, void *buf, size_t n, int timeout_ms)
 {
@@ -37,11 +62,21 @@ static int read_exact(int fd, void *buf, size_t n, int timeout_ms)
 static int run_host(void)
 {
     char code[8] = "";
-    if (dm_lan_relay_create("Host", "testpw123", "TestRoom", code) != 0) {
+    if (dm_lan_relay_create("Host", "testpw123", "TestRoom", code, ADV_VERSION) != 0) {
         fprintf(stderr, "[lan_relay_test] host: create failed\n");
         return 1;
     }
     printf("ROOM %s\n", code);
+    fflush(stdout);
+    /* Advertise a 372-byte payload right after CREATE (what the game's
+     * SetAdvertiseData does once the room exists). */
+    uint8_t adv[ADV_LEN];
+    adv_fill(adv, ADV_LEN);
+    if (dm_lan_relay_advertise(adv, ADV_LEN) != 0) {
+        fprintf(stderr, "[lan_relay_test] host: advertise failed\n");
+        return 1;
+    }
+    printf("[lan_relay_test] host: advertised %d bytes, lcVersion %d\n", ADV_LEN, ADV_VERSION);
     fflush(stdout);
     lan_member_t self;
     if (dm_lan_relay_self(&self) != 0) {
@@ -114,13 +149,41 @@ static int run_guest(const char *code)
     fflush(stdout);
 
     lan_room_t rooms[LAN_MAX_ROOMS];
-    int n = dm_lan_relay_scan(rooms, LAN_MAX_ROOMS);
-    if (n < 1) {
-        fprintf(stderr, "[lan_relay_test] guest: scan found no rooms\n");
+    /* The host advertises right after CREATE, but the ADV and the SCAN
+     * are on different connections: retry a few times so a slow relay
+     * cannot flake the check. */
+    int n = 0;
+    const lan_room_t *room = NULL;
+    for (int attempt = 0; attempt < 5 && !room; attempt++) {
+        int n = dm_lan_relay_scan(rooms, LAN_MAX_ROOMS);
+        if (n < 1) {
+            fprintf(stderr, "[lan_relay_test] guest: scan found no rooms\n");
+            return 1;
+        }
+        for (int i = 0; i < n; i++) {
+            if (strcmp(rooms[i].room_code, code) == 0) {
+                room = &rooms[i];
+                break;
+            }
+        }
+        if (room && (room->host_adv_len != ADV_LEN || room->lc_version != ADV_VERSION)) {
+            /* Room listed but the advertise data has not landed yet. */
+            room = NULL;
+            sleep(1);
+        }
+    }
+    if (!room) {
+        fprintf(stderr, "[lan_relay_test] guest: room %s never showed adv/lc_version\n", code);
         return 1;
     }
-    printf("[lan_relay_test] guest: scan found %d room(s), first %s (%s)\n",
-           n, rooms[0].room_code, rooms[0].room_name);
+    printf("[lan_relay_test] guest: scan found %d room(s), %s (%s) adv %d bytes lc_version %d\n",
+           1, room->room_code, room->room_name, room->host_adv_len, room->lc_version);
+    fflush(stdout);
+    if (adv_check(room->host_adv, room->host_adv_len) != 0) {
+        fprintf(stderr, "[lan_relay_test] guest: room advertise bytes wrong\n");
+        return 1;
+    }
+    printf("[lan_relay_test] guest: room advertise data OK\n");
     fflush(stdout);
 
     lan_member_t members[LAN_MAX_MEMBERS];
@@ -130,14 +193,24 @@ static int run_guest(const char *code)
         return 1;
     }
     const char *host_ip = NULL;
+    const lan_member_t *host_member = NULL;
     for (int i = 0; i < n; i++)
-        if (members[i].is_host)
+        if (members[i].is_host) {
             host_ip = members[i].virtual_ip;
+            host_member = &members[i];
+        }
     if (!host_ip) {
         fprintf(stderr, "[lan_relay_test] guest: no host in member list\n");
         return 1;
     }
     printf("[lan_relay_test] guest: host is %s\n", host_ip);
+    fflush(stdout);
+    if (adv_check(host_member->adv, host_member->adv_len) != 0) {
+        fprintf(stderr, "[lan_relay_test] guest: host member advertise bytes wrong (len %d)\n",
+                host_member->adv_len);
+        return 1;
+    }
+    printf("[lan_relay_test] guest: host member advertise data OK\n");
     fflush(stdout);
 
     /* The two functions hle_ldn.c's Connect path uses: the cached
@@ -148,6 +221,16 @@ static int run_guest(const char *code)
         fprintf(stderr, "[lan_relay_test] guest: snapshot members = %d, want 2\n", n);
         return 1;
     }
+    const lan_member_t *snap_host = NULL;
+    for (int i = 0; i < n; i++)
+        if (members[i].is_host)
+            snap_host = &members[i];
+    if (!snap_host || adv_check(snap_host->adv, snap_host->adv_len) != 0) {
+        fprintf(stderr, "[lan_relay_test] guest: snapshot host advertise bytes wrong\n");
+        return 1;
+    }
+    printf("[lan_relay_test] guest: snapshot host advertise data OK\n");
+    fflush(stdout);
     char ep_host[65] = ""; int ep_port = 0; char mode[8] = "";
     if (dm_lan_relay_connect_peer("Host", ep_host, sizeof(ep_host), &ep_port, mode, sizeof(mode)) != 0) {
         fprintf(stderr, "[lan_relay_test] guest: connect_peer failed\n");

@@ -48,6 +48,11 @@ extern "C" {
  * Addresses are compared as s_addr values (network-order bytes); use
  * htonl() on the dotted-quad value or inet_pton() to build them, never
  * a bare hex literal (0xffff0000 is the wrong byte order here). */
+/* Advertise data (LDN SetAdvertiseData payload, relay-protocol.ts):
+ * at most 384 bytes on the wire as lowercase hex (768 chars). */
+#define LAN_MAX_ADV_BYTES 384
+#define LAN_MAX_ADV_HEX (LAN_MAX_ADV_BYTES * 2)
+
 #define LAN_MAX_MEMBERS 8
 #define LAN_MAX_ROOMS 16
 
@@ -94,6 +99,13 @@ typedef struct {
     int max_members;
     int has_password;
     uint64_t created_at; /* ms since epoch, as the relay reports it */
+    /* The host's latest advertise payload (SCAN_RESP hostAdvHex, decoded).
+     * host_adv_len is 0 when the host has not advertised anything. */
+    uint8_t host_adv[LAN_MAX_ADV_BYTES];
+    int host_adv_len;
+    /* Local-communication version the host reported on CREATE (0 when
+     * the host did not report one). */
+    int lc_version;
 } lan_room_t;
 
 typedef struct {
@@ -104,14 +116,21 @@ typedef struct {
     /* Public endpoint the member reported for hole punching, if any. */
     char endpoint_host[65];
     int endpoint_port; /* 0 when unknown */
+    /* This member's latest advertise payload (SYNC advHex, decoded).
+     * adv_len is 0 when the member has not advertised anything. */
+    uint8_t adv[LAN_MAX_ADV_BYTES];
+    int adv_len;
 } lan_member_t;
 
 /* Create a room (this device becomes host, 10.114.0.1). username/password
  * may be NULL (falls back to the LDN user name / DM_LAN_RELAY_PASSWORD).
- * room_name may be NULL (the relay names it EXE-<code>). On success the
- * room code is written to room_code_out (7 bytes incl. NUL). */
+ * room_name may be NULL (the relay names it EXE-<code>). lc_version is
+ * the game's local-communication version (CreateNetwork's NetworkConfig);
+ * it is sent on CREATE so guests can see it in SCAN_RESP (0 = unknown).
+ * On success the room code is written to room_code_out (7 bytes incl. NUL). */
 int dm_lan_relay_create(const char *username, const char *password,
-                        const char *room_name, char *room_code_out);
+                        const char *room_name, char *room_code_out,
+                        int lc_version);
 /* Join a room by its 6-character code. Same username/password rules. */
 int dm_lan_relay_join(const char *room_code, const char *username,
                       const char *password);
@@ -119,6 +138,14 @@ int dm_lan_relay_join(const char *room_code, const char *username,
 int dm_lan_relay_leave(void);
 /* The room code we are in, or "" when not in a room. */
 const char *dm_lan_relay_room_code(void);
+
+/* Send our latest advertise payload to the relay (ADV, fire and forget:
+ * no reply is expected). data is the LDN SetAdvertiseData payload, at
+ * most LAN_MAX_ADV_BYTES; it is hex-encoded (lowercase) on the wire and
+ * the relay keeps the latest one per member. Returns 0 when sent, -1
+ * when the relay is not started, the transport is down, or we are not
+ * in a room. Safe to call from the LDN threads (no waiter is used). */
+int dm_lan_relay_advertise(const uint8_t *data, size_t len);
 
 /* Ask the relay for its public room list. Fills at most max rooms, returns
  * the count or -1 on error. Works without being in a room. */
@@ -159,6 +186,15 @@ long dm_lan_frame_decode(const uint8_t *frame, size_t len,
                          uint32_t *src_ip, uint32_t *dst_ip,
                          uint16_t *src_port, uint16_t *dst_port,
                          const uint8_t **payload);
+
+/* Hex helpers for the advertise payload (the relay carries it as
+ * lowercase hex, at most LAN_MAX_ADV_HEX chars). dm_hex_encode writes
+ * 2*len lowercase hex chars plus NUL into out (cap must hold 2*len+1)
+ * and returns 0, or -1 when the data does not fit. dm_hex_decode reads
+ * a hex string (either case) into out and returns the byte count, or -1
+ * on an odd length, a non-hex character, or overflow. */
+int dm_hex_encode(const uint8_t *data, size_t len, char *out, size_t cap);
+int dm_hex_decode(const char *hex, uint8_t *out, size_t cap);
 
 /* ------------------------------------------------------------------ */
 /* P2P hole punching (B-line integration point)                       */

@@ -217,8 +217,9 @@ static void relay_synthesize_info(ldn_info *o, const lan_room_t *room, const ldn
     /* The network identity comes from the game's own scan filter (the
      * station already knows what it is looking for); the room code is
      * stashed in id.session. Nodes other than the host are unknown
-     * until JOIN/SYNC fills them in. The host's advertise data is not
-     * on the relay, so adv_size is 0 (Phase 1 limitation). */
+     * until JOIN/SYNC fills them in. The host's advertise data and
+     * local-communication version come from the room (SCAN_RESP
+     * hostAdvHex / lcVersion, relayed from the host's CREATE and ADV). */
     memset(o, 0, sizeof *o);
     if (f->flag & 1) o->id.intent.lc_id = f->id.intent.lc_id;
     if (f->flag & 32) o->id.intent.scene_id = f->id.intent.scene_id;
@@ -236,15 +237,23 @@ static void relay_synthesize_info(ldn_info *o, const lan_room_t *room, const ldn
     ldn_node *h = &o->ldn.nodes[0];
     h->ipv4 = ntohl(host_ip.s_addr);
     mac_from_ip(&h->mac, host_ip.s_addr);
-    h->connected = 1; h->lc_version = 0;
+    h->connected = 1; h->lc_version = (int16_t)room->lc_version;
     memcpy(h->user_name, room->host, sizeof(h->user_name) - 1);
+    int adv_len = room->host_adv_len;
+    if (adv_len > LDN_ADV_MAX) adv_len = LDN_ADV_MAX;
+    if (adv_len > 0) memcpy(o->ldn.adv, room->host_adv, (size_t)adv_len);
+    o->ldn.adv_size = (uint16_t)adv_len;
 }
 /* Rebuild g_info's nodes from the relay's member snapshot (no network
  * round trip: the relay thread keeps the snapshot fresh). Called with
  * g_lmu held. Matches by virtual IP (the relay truncates usernames to
  * 24 chars, so they cannot be the key); the node id is the last octet
  * minus 1 (host .1 is node 0). Keeps the lc_version of nodes we already
- * knew; our own node gets g_my_ver. */
+ * knew; our own node gets g_my_ver. A station also takes the network's
+ * advertise data from the host member (its ADV), so the in-room
+ * NetworkInfo stays fresh when the host re-advertises; the host's own
+ * adv is authoritative locally and is never overwritten from the
+ * snapshot (the relay may still hold the previous one). */
 static void relay_refresh_nodes(void) {
     lan_member_t members[LDN_NODES];
     int n = dm_lan_relay_members_snapshot(members, LDN_NODES);
@@ -267,6 +276,13 @@ static void relay_refresh_nodes(void) {
         if (a.s_addr == g_ip) nd->lc_version = (int16_t)g_my_ver;
         else for (int j = 0; j < LDN_NODES; j++) if (old[j].ipv4 == nd->ipv4) { nd->lc_version = old[j].lc_version; break; }
         count += nd->connected;
+        /* The host member's advertise data is the network's. */
+        if (members[i].is_host && a.s_addr != g_ip) {
+            int adv_len = members[i].adv_len;
+            if (adv_len > LDN_ADV_MAX) adv_len = LDN_ADV_MAX;
+            if (adv_len > 0) memcpy(g_info.ldn.adv, members[i].adv, (size_t)adv_len);
+            g_info.ldn.adv_size = (uint16_t)adv_len;
+        }
     }
     g_info.ldn.node_count = (uint8_t)count;
 }
@@ -508,14 +524,19 @@ static Result ldn_create(const ldn_netconf *nc, const ldn_secconf *sc, const ldn
     g_my_ver = nc->lc_version;
     if (dm_lan_relay_on()) {
         /* The room password is the LDN passphrase (Appendix C.3); an empty
-         * passphrase falls back to DM_LAN_RELAY_PASSWORD inside the relay client. */
+         * passphrase falls back to DM_LAN_RELAY_PASSWORD inside the relay client.
+         * The game's lc_version goes on CREATE so guests see it in SCAN_RESP. */
         char pass[65] = "";
         if (sc->passphrase_size > 0) { int n = sc->passphrase_size < 64 ? sc->passphrase_size : 64; memcpy(pass, sc->passphrase, n); pass[n] = 0; }
         char code[8] = "";
-        if (dm_lan_relay_create(uc->user_name, pass[0] ? pass : NULL, NULL, code) != 0) return R_MITM(7);
+        if (dm_lan_relay_create(uc->user_name, pass[0] ? pass : NULL, NULL, code, nc->lc_version) != 0) return R_MITM(7);
         g_ip = dm_lan_relay_virtual_ip(); g_mask = dm_lan_relay_virtual_mask();
         fake_mac(&g_info.common.bssid);
         own_node(&g_info.ldn.nodes[0], uc, nc->lc_version);
+        /* SetAdvertiseData may have come before CreateNetwork: the relay
+         * never saw that payload, so send it now that we are in a room. */
+        if (g_info.ldn.adv_size > 0)
+            dm_lan_relay_advertise(g_info.ldn.adv, g_info.ldn.adv_size);
     }
     memset(g_last_conn, 0, sizeof g_last_conn);
     set_state(ST_AP_CREATED); host_sync();
@@ -629,6 +650,12 @@ static Result ldn_adv(const void *d, uint64_t n) {
     if (n && d) memcpy(g_info.ldn.adv, d, n);
     g_info.ldn.adv_size = (uint16_t)n;
     if (g_state == ST_AP_CREATED) host_sync();
+    /* In relay mode the advertise payload also goes to the relay (ADV,
+     * fire and forget: a later SetAdvertiseData overwrites it, and the
+     * relay keeps it per member). Best effort: a failed send does not
+     * fail the local call. */
+    if (dm_lan_relay_on())
+        dm_lan_relay_advertise(g_info.ldn.adv, g_info.ldn.adv_size);
     return RES_OK;
 }
 HLE_FORCE("_ZN2nn3ldn16SetAdvertiseDataEPKvm", LDN_WHY, Result, h_ldn_Adv, const void *d, uint64_t n) {

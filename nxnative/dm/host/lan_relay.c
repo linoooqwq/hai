@@ -333,6 +333,46 @@ static void sha1_raw(const unsigned char *data, size_t len, unsigned char out[20
 }
 
 /* ------------------------------------------------------------------ */
+/* Hex codec for the advertise payload (relay-protocol.ts: the relay   */
+/* carries advertise data as lowercase hex, at most 768 chars). The    */
+/* decoder accepts either case, matching the server's isAdvHex.        */
+/* ------------------------------------------------------------------ */
+
+int dm_hex_encode(const uint8_t *data, size_t len, char *out, size_t cap)
+{
+    if (2 * len + 1 > cap)
+        return -1;
+    static const char hexd[] = "0123456789abcdef";
+    for (size_t i = 0; i < len; i++) {
+        out[i * 2] = hexd[data[i] >> 4];
+        out[i * 2 + 1] = hexd[data[i] & 0xf];
+    }
+    out[2 * len] = '\0';
+    return 0;
+}
+
+int dm_hex_decode(const char *hex, uint8_t *out, size_t cap)
+{
+    size_t n = strlen(hex);
+    if (n % 2 != 0 || n / 2 > cap)
+        return -1;
+    for (size_t i = 0; i < n / 2; i++) {
+        int hi = -1, lo = -1;
+        char a = hex[i * 2], b = hex[i * 2 + 1];
+        if (a >= '0' && a <= '9') hi = a - '0';
+        else if (a >= 'a' && a <= 'f') hi = a - 'a' + 10;
+        else if (a >= 'A' && a <= 'F') hi = a - 'A' + 10;
+        if (b >= '0' && b <= '9') lo = b - '0';
+        else if (b >= 'a' && b <= 'f') lo = b - 'a' + 10;
+        else if (b >= 'A' && b <= 'F') lo = b - 'A' + 10;
+        if (hi < 0 || lo < 0)
+            return -1;
+        out[i] = (uint8_t) ((hi << 4) | lo);
+    }
+    return (int) (n / 2);
+}
+
+/* ------------------------------------------------------------------ */
 /* Game-data frame codec (relay-protocol.ts: 14-byte header)          */
 /* ------------------------------------------------------------------ */
 
@@ -395,6 +435,9 @@ typedef struct {
     char endpoint_host[65];
     int endpoint_port;
     char nat_type[33];
+    /* This member's latest advertise payload (SYNC advHex, decoded). */
+    uint8_t adv[LAN_MAX_ADV_BYTES];
+    int adv_len;
 } member_state_t;
 
 typedef struct {
@@ -583,6 +626,13 @@ static int parse_member_obj(const char *obj, lan_member_t *out)
         if (json_get_int(ep, "port", &port) == 0)
             out->endpoint_port = (int) port;
     }
+    /* The member's latest advertise payload (SYNC advHex). A bad value
+     * is ignored (the member simply has no advertise data). */
+    char adv_hex[LAN_MAX_ADV_HEX + 32];
+    if (json_get_str(obj, "advHex", adv_hex, sizeof(adv_hex)) == 0) {
+        int n = dm_hex_decode(adv_hex, out->adv, sizeof(out->adv));
+        out->adv_len = (n > 0) ? n : 0;
+    }
     return 0;
 }
 
@@ -594,7 +644,9 @@ static int parse_members(const char *text, lan_member_t *out, int max)
     if (!span)
         return 0;
     const char *cur = span;
-    char obj[1024];
+    /* 2048: one member object carries advHex (up to 768 chars) on top of
+     * the username, virtual IP and endpoint. */
+    char obj[2048];
     int n = 0;
     while (n < max && json_next_object(&cur, end, obj, sizeof(obj)) == 0) {
         if (parse_member_obj(obj, &out[n]) == 0)
@@ -611,7 +663,9 @@ static int parse_rooms(const char *text, lan_room_t *out, int max)
     if (!span)
         return 0;
     const char *cur = span;
-    char obj[1024];
+    /* 2048: one room object carries hostAdvHex (up to 768 chars) on top
+     * of the code, name, host and counters. */
+    char obj[2048];
     int n = 0;
     while (n < max && json_next_object(&cur, end, obj, sizeof(obj)) == 0) {
         lan_room_t *r = &out[n];
@@ -630,6 +684,16 @@ static int parse_rooms(const char *text, lan_room_t *out, int max)
             r->has_password = b;
         if (json_get_int(obj, "createdAt", &v) == 0)
             r->created_at = (uint64_t) v;
+        /* The host's latest advertise payload (hostAdvHex) and the
+         * local-communication version it reported on CREATE. A bad
+         * value is ignored (the room simply has no advertise data). */
+        char adv_hex[LAN_MAX_ADV_HEX + 32];
+        if (json_get_str(obj, "hostAdvHex", adv_hex, sizeof(adv_hex)) == 0) {
+            int n = dm_hex_decode(adv_hex, r->host_adv, sizeof(r->host_adv));
+            r->host_adv_len = (n > 0) ? n : 0;
+        }
+        if (json_get_int(obj, "lcVersion", &v) == 0)
+            r->lc_version = (int) v;
         n++;
     }
     return n;
@@ -651,6 +715,12 @@ static void members_set(lan_member_t *list, int n)
         m->online = list[i].online;
         snprintf(m->endpoint_host, sizeof(m->endpoint_host), "%s", list[i].endpoint_host);
         m->endpoint_port = list[i].endpoint_port;
+        int adv_len = list[i].adv_len;
+        if (adv_len > LAN_MAX_ADV_BYTES)
+            adv_len = LAN_MAX_ADV_BYTES;
+        if (adv_len > 0)
+            memcpy(m->adv, list[i].adv, (size_t) adv_len);
+        m->adv_len = adv_len;
     }
 }
 
@@ -685,6 +755,12 @@ static void member_upsert(const lan_member_t *in)
     m->online = in->online;
     snprintf(m->endpoint_host, sizeof(m->endpoint_host), "%s", in->endpoint_host);
     m->endpoint_port = in->endpoint_port;
+    int adv_len = in->adv_len;
+    if (adv_len > LAN_MAX_ADV_BYTES)
+        adv_len = LAN_MAX_ADV_BYTES;
+    if (adv_len > 0)
+        memcpy(m->adv, in->adv, (size_t) adv_len);
+    m->adv_len = adv_len;
 }
 
 static p2p_peer_t *peer_find(const char *peer_ip)
@@ -1022,9 +1098,12 @@ static void relay_close_ws(void)
     pthread_mutex_unlock(&g_mu);
 }
 
-/* Build a CREATE message. Returns 0. */
+/* Build a CREATE message. lc_version is the host's local-communication
+ * version (CreateNetwork's NetworkConfig); the relay reports it to
+ * guests in SCAN_RESP. Returns 0. */
 static int build_create_msg(const char *username, const char *password_hash,
-                            const char *room_name, char *out, size_t cap)
+                            const char *room_name, char *out, size_t cap,
+                            int lc_version)
 {
     char challenge[512];
     pthread_mutex_lock(&g_mu);
@@ -1040,6 +1119,8 @@ static int build_create_msg(const char *username, const char *password_hash,
     pos = 0;
     if (json_esc_append(ch_esc, sizeof(ch_esc), &pos, challenge) != 0)
         return -1;
+    if (lc_version < 0)
+        lc_version = 0;
     int n;
     if (room_name && *room_name) {
         pos = 0;
@@ -1047,13 +1128,13 @@ static int build_create_msg(const char *username, const char *password_hash,
             return -1;
         n = snprintf(out, cap,
                      "{\"type\":\"CREATE\",\"username\":%s,\"passwordHash\":%s,"
-                     "\"challenge\":%s,\"roomName\":%s}",
-                     user_esc, hash_esc, ch_esc, name_esc);
+                     "\"challenge\":%s,\"roomName\":%s,\"lcVersion\":%d}",
+                     user_esc, hash_esc, ch_esc, name_esc, lc_version);
     } else {
         n = snprintf(out, cap,
                      "{\"type\":\"CREATE\",\"username\":%s,\"passwordHash\":%s,"
-                     "\"challenge\":%s}",
-                     user_esc, hash_esc, ch_esc);
+                     "\"challenge\":%s,\"lcVersion\":%d}",
+                     user_esc, hash_esc, ch_esc, lc_version);
     }
     return (n > 0 && (size_t) n < cap) ? 0 : -1;
 }
@@ -1491,7 +1572,8 @@ int dm_lan_relay_connected(void)
 /* ------------------------------------------------------------------ */
 
 int dm_lan_relay_create(const char *username, const char *password,
-                        const char *room_name, char *room_code_out)
+                        const char *room_name, char *room_code_out,
+                        int lc_version)
 {
     char user[LAN_MAX_USERNAME + 1], pass[65], hash[41];
     if (resolve_identity(username, password, user, pass, hash) != 0)
@@ -1501,13 +1583,13 @@ int dm_lan_relay_create(const char *username, const char *password,
     snprintf(g_password, sizeof(g_password), "%s", pass);
     pthread_mutex_unlock(&g_mu);
     char msg[2048];
-    if (build_create_msg(user, hash, room_name, msg, sizeof(msg)) != 0)
+    if (build_create_msg(user, hash, room_name, msg, sizeof(msg), lc_version) != 0)
         return -1;
     waiter_t w;
     int r = relay_sync_call("CREATE_OK", msg, LAN_SYNC_TIMEOUT_MS, &w);
     if (r != 0 && strcmp(w.fail_code, "challenge_expired") == 0) {
         /* The relay issued a fresh challenge with the failure; retry once. */
-        if (build_create_msg(user, hash, room_name, msg, sizeof(msg)) == 0)
+        if (build_create_msg(user, hash, room_name, msg, sizeof(msg), lc_version) == 0)
             r = relay_sync_call("CREATE_OK", msg, LAN_SYNC_TIMEOUT_MS, &w);
     }
     if (r == 0 && room_code_out)
@@ -1561,6 +1643,31 @@ const char *dm_lan_relay_room_code(void)
     return g_room_code;
 }
 
+int dm_lan_relay_advertise(const uint8_t *data, size_t len)
+{
+    if (len > LAN_MAX_ADV_BYTES || (len > 0 && !data))
+        return -1;
+    if (!g_started || !g_transport_up)
+        return -1;
+    pthread_mutex_lock(&g_mu);
+    int in_room = g_in_room;
+    pthread_mutex_unlock(&g_mu);
+    if (!in_room)
+        return -1;
+    /* The relay keeps the latest payload per member; a later
+     * SetAdvertiseData overwrites the earlier one. An empty payload
+     * clears it (the server accepts the empty hex string). No reply
+     * is expected, so this never blocks on a waiter. */
+    char hex[LAN_MAX_ADV_HEX + 1];
+    if (dm_hex_encode(data ? data : (const uint8_t *) "", len, hex, sizeof(hex)) != 0)
+        return -1;
+    char msg[1024];
+    int n = snprintf(msg, sizeof(msg), "{\"type\":\"ADV\",\"dataHex\":\"%s\"}", hex);
+    if (n <= 0 || (size_t) n >= sizeof(msg))
+        return -1;
+    return relay_send_text(msg);
+}
+
 int dm_lan_relay_scan(lan_room_t *out, int max)
 {
     waiter_t w;
@@ -1601,6 +1708,12 @@ int dm_lan_relay_members_snapshot(lan_member_t *out, int max)
         out[i].online = g_members[i].online;
         snprintf(out[i].endpoint_host, sizeof(out[i].endpoint_host), "%s", g_members[i].endpoint_host);
         out[i].endpoint_port = g_members[i].endpoint_port;
+        int adv_len = g_members[i].adv_len;
+        if (adv_len > LAN_MAX_ADV_BYTES)
+            adv_len = LAN_MAX_ADV_BYTES;
+        if (adv_len > 0)
+            memcpy(out[i].adv, g_members[i].adv, (size_t) adv_len);
+        out[i].adv_len = adv_len;
     }
     pthread_mutex_unlock(&g_mu);
     return n;
