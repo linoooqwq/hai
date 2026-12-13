@@ -200,6 +200,12 @@ static void own_node(ldn_node *n, const ldn_userconf *u, int ver) {
  * again (the relay never sends ldn sessions). Room codes are 6 chars,
  * A-Z and 0-9. */
 static int g_my_ver;   /* our lc_version, for the node merge below */
+/* Last lc_version logged per node index (-1 = never logged). The guest
+ * node's lc_version is diagnosed once when it first appears and once
+ * whenever it changes (never every refresh round: that would spam the
+ * log 10 times a second). Reset on every JOIN / CREATE. */
+static int g_node_ver_seen[LDN_NODES];
+static void node_ver_seen_reset(void) { for (int i = 0; i < LDN_NODES; i++) g_node_ver_seen[i] = -1; }
 static int relay_room_code_of(const ldn_info *ni, char *out, size_t cap) {
     const char *s = (const char *)&ni->id.session;
     int n = 0;
@@ -231,6 +237,11 @@ static void relay_synthesize_info(ldn_info *o, const lan_room_t *room, const ldn
     memcpy(o->common.ssid.raw, "12345678123456781234567812345678", 32);
     o->common.channel = 6; o->common.link_level = 3; o->common.network_type = 2;
     o->ldn.security_mode = 1;
+    /* The host's 16-byte session random (SCAN_RESP randomHex, decoded).
+     * The game's session keys come from it: without it the guest derives
+     * different keys from the host and never sends. Absent stays 0. */
+    if (room->has_random)
+        memcpy(o->ldn.random, room->random, sizeof(o->ldn.random));
     o->ldn.node_count_max = room->max_members > 0 ? room->max_members : LDN_NODES;
     o->ldn.node_count = room->member_count;
     for (int i = 0; i < LDN_NODES; i++) o->ldn.nodes[i].node_id = (int8_t)i;
@@ -258,6 +269,13 @@ static void relay_refresh_nodes(void) {
     lan_member_t members[LDN_NODES];
     int n = dm_lan_relay_members_snapshot(members, LDN_NODES);
     if (n < 0) return;
+    /* The room's session random (the host's, from CREATE / SYNC
+     * randomHex): keep g_info.ldn.random in sync with it, so the guest
+     * derives the same session keys as the host. Unknown stays as it is
+     * (the scan synthesis already filled it when the relay reported it). */
+    uint8_t rr[16];
+    if (dm_lan_relay_room_random(rr))
+        memcpy(g_info.ldn.random, rr, sizeof(g_info.ldn.random));
     ldn_node old[LDN_NODES];
     memcpy(old, g_info.ldn.nodes, sizeof old);
     for (int i = 0; i < LDN_NODES; i++) { memset(&g_info.ldn.nodes[i], 0, sizeof(ldn_node)); g_info.ldn.nodes[i].node_id = (int8_t)i; }
@@ -276,6 +294,14 @@ static void relay_refresh_nodes(void) {
         if (a.s_addr == g_ip) nd->lc_version = (int16_t)g_my_ver;
         else if (members[i].lc_version != 0) nd->lc_version = (int16_t)members[i].lc_version;
         else for (int j = 0; j < LDN_NODES; j++) if (old[j].ipv4 == nd->ipv4) { nd->lc_version = old[j].lc_version; break; }
+        /* Diagnose a remote node's lc_version once when it first appears
+         * and once whenever it changes (never every round). This is the
+         * alpha12 direction-1 check: what the host actually sees for the
+         * guest (0 means the value never reached it). */
+        if (a.s_addr != g_ip && nd->connected && g_node_ver_seen[idx] != (int)nd->lc_version) {
+            g_node_ver_seen[idx] = (int)nd->lc_version;
+            LOG("[lan] node %d (%s): lc_version %d", idx, members[i].username, (int)nd->lc_version);
+        }
         count += nd->connected;
         /* The host member's advertise data is the network's. */
         if (members[i].is_host && a.s_addr != g_ip) {
@@ -426,6 +452,7 @@ static int lan_listen_on(int type) {   // a socket of this type bound to port 11
 static Result ldn_init(void) {
     if (!dm_lan_on()) return RES_FAIL;
     if (g_inited) return RES_OK;
+    node_ver_seen_reset();
     if (dm_lan_relay_on()) {
         /* Remote play: no LAN address yet (it arrives with CREATE/JOIN),
          * no UDP socket and no TCP listener -- the relay carries it all.
@@ -540,11 +567,14 @@ static Result ldn_create(const ldn_netconf *nc, const ldn_secconf *sc, const ldn
     if (dm_lan_relay_on()) {
         /* The room password is the LDN passphrase (Appendix C.3); an empty
          * passphrase falls back to DM_LAN_RELAY_PASSWORD inside the relay client.
-         * The game's lc_version goes on CREATE so guests see it in SCAN_RESP. */
+         * The game's lc_version goes on CREATE so guests see it in SCAN_RESP.
+         * The room's 16-byte session random goes with it (randomHex), so
+         * guests derive the same session keys as the host. */
         char pass[65] = "";
         if (sc->passphrase_size > 0) { int n = sc->passphrase_size < 64 ? sc->passphrase_size : 64; memcpy(pass, sc->passphrase, n); pass[n] = 0; }
         char code[8] = "";
-        if (dm_lan_relay_create(uc->user_name, pass[0] ? pass : NULL, NULL, code, nc->lc_version) != 0) return R_MITM(7);
+        node_ver_seen_reset();
+        if (dm_lan_relay_create(uc->user_name, pass[0] ? pass : NULL, NULL, code, nc->lc_version, g_info.ldn.random) != 0) return R_MITM(7);
         g_ip = dm_lan_relay_virtual_ip(); g_mask = dm_lan_relay_virtual_mask();
         fake_mac(&g_info.common.bssid);
         own_node(&g_info.ldn.nodes[0], uc, nc->lc_version);
@@ -578,6 +608,10 @@ static Result ldn_connect(const ldn_info *ni, const ldn_secconf *sc, const ldn_u
         pthread_mutex_unlock(&g_lmu);
         char pass[65] = "";
         if (sc && sc->passphrase_size > 0) { int n = sc->passphrase_size < 64 ? sc->passphrase_size : 64; memcpy(pass, sc->passphrase, n); pass[n] = 0; }
+        /* Diagnose the lc_version the game passes to Connect (alpha12
+         * direction 1): this is the value JOIN carries to the host. */
+        LOG("[lan] join room %s as %s: lc_version %d", code, uc->user_name, ver);
+        node_ver_seen_reset();
         if (dm_lan_relay_join(code, uc->user_name, pass[0] ? pass : NULL, ver) != 0) { LOG("[RED] [lan] join room %s failed", code); return R_MITM(31); }
         /* Best effort: nudge the host with our endpoint so the punch can
          * start (B-line). The relay path works regardless. */

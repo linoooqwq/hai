@@ -30,6 +30,13 @@
  * tell whose version it is seeing in the member list. */
 #define GUEST_VERSION 8318
 
+/* The host's 16-byte session random: a fixed pattern so the guest can
+ * verify it arrives byte-for-byte (via SCAN_RESP randomHex and SYNC). */
+static const uint8_t HOST_RANDOM[16] = {
+    0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
+    0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff
+};
+
 /* The advertise payload pattern (same as ws_test's): (i*7+3)&0xff. */
 static void adv_fill(uint8_t *buf, size_t len)
 {
@@ -65,7 +72,7 @@ static int read_exact(int fd, void *buf, size_t n, int timeout_ms)
 static int run_host(void)
 {
     char code[8] = "";
-    if (dm_lan_relay_create("Host", "testpw123", "TestRoom", code, ADV_VERSION) != 0) {
+    if (dm_lan_relay_create("Host", "testpw123", "TestRoom", code, ADV_VERSION, HOST_RANDOM) != 0) {
         fprintf(stderr, "[lan_relay_test] host: create failed\n");
         return 1;
     }
@@ -217,14 +224,16 @@ static int run_guest(const char *code)
                 break;
             }
         }
-        if (room && (room->host_adv_len != ADV_LEN || room->lc_version != ADV_VERSION)) {
-            /* Room listed but the advertise data has not landed yet. */
+        if (room && (room->host_adv_len != ADV_LEN || room->lc_version != ADV_VERSION ||
+                     !room->has_random || memcmp(room->random, HOST_RANDOM, 16) != 0)) {
+            /* Room listed but the advertise data / version / random has
+             * not landed yet. */
             room = NULL;
             sleep(1);
         }
     }
     if (!room) {
-        fprintf(stderr, "[lan_relay_test] guest: room %s never showed adv/lc_version\n", code);
+        fprintf(stderr, "[lan_relay_test] guest: room %s never showed adv/lc_version/random\n", code);
         return 1;
     }
     printf("[lan_relay_test] guest: scan found %d room(s), %s (%s) adv %d bytes lc_version %d\n",
@@ -235,6 +244,8 @@ static int run_guest(const char *code)
         return 1;
     }
     printf("[lan_relay_test] guest: room advertise data OK\n");
+    fflush(stdout);
+    printf("[lan_relay_test] guest: room session random OK (matches the host's 16 bytes)\n");
     fflush(stdout);
 
     lan_member_t members[LAN_MAX_MEMBERS];
@@ -262,6 +273,16 @@ static int run_guest(const char *code)
         return 1;
     }
     printf("[lan_relay_test] guest: host member advertise data OK\n");
+    fflush(stdout);
+    /* The room's session random, as SYNC reports it (room-level): the
+     * LDN layer refreshes g_info.ldn.random from this, so the guest
+     * derives the same session keys as the host. */
+    uint8_t rr[16];
+    if (!dm_lan_relay_room_random(rr) || memcmp(rr, HOST_RANDOM, 16) != 0) {
+        fprintf(stderr, "[lan_relay_test] guest: room session random wrong after SYNC\n");
+        return 1;
+    }
+    printf("[lan_relay_test] guest: room session random OK after SYNC\n");
     fflush(stdout);
 
     /* The two functions hle_ldn.c's Connect path uses: the cached
