@@ -5,7 +5,7 @@
  * moves game traffic as 14-byte-header frames (relay-protocol.ts). The
  * relay is the user's own Altare gateway; its protocol is fixed and this
  * client follows it exactly (control messages are UPPERCASE JSON; data
- * frames carry protocol byte 0x11 and at most 76 payload bytes).
+ * frames carry protocol byte 0x11 and at most 1472 payload bytes).
  *
  * Design decision (2026-12-13, coordinator's call): the relay is never
  * changed. The 1152-byte ldn_info never crosses the wire: Scan synthesizes
