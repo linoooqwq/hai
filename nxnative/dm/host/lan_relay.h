@@ -112,6 +112,13 @@ typedef struct {
      * has_random is 0 when the relay did not report one. */
     uint8_t random[16];
     int has_random;
+    /* The host's 16-byte network session id (SCAN_RESP sessionHex,
+     * decoded). The guest must adopt the host's session verbatim (the
+     * three reference LDN implementations all take it from ScanResp /
+     * SyncNetwork whole). has_session is 0 when the relay did not
+     * report one. */
+    uint8_t session[16];
+    int has_session;
 } lan_room_t;
 
 typedef struct {
@@ -139,10 +146,15 @@ typedef struct {
  * random is the host's 16-byte session random (g_info.ldn.random, from
  * arc4random_buf at CreateNetwork); it is sent on CREATE as randomHex so
  * guests can derive the same session keys (NULL = do not send it).
+ * session is the host's 16-byte network session id (g_info.id.session,
+ * from arc4random_buf at CreateNetwork, or the session the game passed
+ * in); it is sent on CREATE as sessionHex so guests adopt it verbatim
+ * (NULL = do not send it).
  * On success the room code is written to room_code_out (7 bytes incl. NUL). */
 int dm_lan_relay_create(const char *username, const char *password,
                         const char *room_name, char *room_code_out,
-                        int lc_version, const uint8_t *random);
+                        int lc_version, const uint8_t *random,
+                        const uint8_t *session);
 /* Join a room by its 6-character code. Same username/password rules.
  * lc_version is this device's local-communication version (Connect's
  * version argument); it is sent on JOIN so the host can see it in the
@@ -173,6 +185,12 @@ int dm_lan_relay_scan(lan_room_t *out, int max);
  * g_info.ldn.random from it, so a guest derives the same session keys
  * as the host. */
 int dm_lan_relay_room_random(uint8_t out[16]);
+/* The current room's 16-byte network session id (the host's, from CREATE /
+ * SYNC sessionHex). Copies it into out and returns 1 when known, 0 when
+ * the relay has not reported one yet. The LDN layer refreshes
+ * g_info.id.session from it, so a guest adopts the host's session
+ * verbatim instead of synthesising one from the room code. */
+int dm_lan_relay_room_session(uint8_t out[16]);
 int dm_lan_relay_sync_members(lan_member_t *out, int max);
 /* Our own member entry (username + virtual IP), or -1 when not in a room. */
 int dm_lan_relay_self(lan_member_t *out);

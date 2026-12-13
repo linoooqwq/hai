@@ -122,6 +122,11 @@ static lan_sock g_udp = {.fd = -1}, g_tcp = {.fd = -1};    // g_tcp: the host's 
 static lan_station g_sta[LDN_NODES - 1];                   // the host's stations: node i + 1
 static ldn_info g_info;                                    // the network: the host's own, a station's as last synced
 static ldn_info g_scan[LDN_SCAN_MAX]; static int g_nscan;
+/* Room code per g_scan entry, in the same order. id.session now holds
+ * the host's real 16-byte session (published via sessionHex), so the
+ * room code can no longer be read out of it; Connect finds the room
+ * again by matching the scanned session against this table. */
+static char g_scan_room_code[LDN_SCAN_MAX][7];
 static uint8_t g_last_conn[LDN_NODES];
 static uint32_t g_ip, g_mask;                              // this device, network byte order
 
@@ -196,9 +201,13 @@ static void own_node(ldn_node *n, const ldn_userconf *u, int ver) {
 }
 
 /* ---------- relay mode: local synthesis of ldn_info ---------- */
-/* The room code is stashed in id.session so Connect can find the room
- * again (the relay never sends ldn sessions). Room codes are 6 chars,
- * A-Z and 0-9. */
+/* The room code is no longer stashed in id.session: that now holds the
+ * host's real 16-byte session (published via sessionHex), so a room code
+ * can no longer be read out of it. Instead the scan table keeps the room
+ * code per scanned network (g_scan_room_code, same order as g_scan), and
+ * Connect finds its room by matching the scanned session -- sessions
+ * are 16 random bytes, unique per room for its lifetime. Room codes are
+ * 6 chars, A-Z and 0-9. */
 static int g_my_ver;   /* our lc_version, for the node merge below */
 /* Last lc_version logged per node index (-1 = never logged). The guest
  * node's lc_version is diagnosed once when it first appears and once
@@ -207,29 +216,34 @@ static int g_my_ver;   /* our lc_version, for the node merge below */
 static int g_node_ver_seen[LDN_NODES];
 static void node_ver_seen_reset(void) { for (int i = 0; i < LDN_NODES; i++) g_node_ver_seen[i] = -1; }
 static int relay_room_code_of(const ldn_info *ni, char *out, size_t cap) {
-    const char *s = (const char *)&ni->id.session;
-    int n = 0;
-    while (n < 6 && s[n]) {
-        char c = s[n];
-        if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))) return -1;
-        n++;
+    /* Match the network's session against the scan table: the room code
+     * lives beside the scanned entry, not in id.session any more. */
+    for (int i = 0; i < g_nscan; i++) {
+        if (memcmp(&g_scan[i].id.session, &ni->id.session, sizeof(ldn_session)) == 0) {
+            if (cap < 7) return -1;
+            memcpy(out, g_scan_room_code[i], 6); out[6] = 0;
+            return 0;
+        }
     }
-    if (n != 6) return -1;
-    if (cap < 7) return -1;
-    memcpy(out, s, 6); out[6] = 0;
-    return 0;
+    return -1;
 }
 static void relay_synthesize_info(ldn_info *o, const lan_room_t *room, const ldn_filter *f) {
     /* The network identity comes from the game's own scan filter (the
-     * station already knows what it is looking for); the room code is
-     * stashed in id.session. Nodes other than the host are unknown
-     * until JOIN/SYNC fills them in. The host's advertise data and
-     * local-communication version come from the room (SCAN_RESP
-     * hostAdvHex / lcVersion, relayed from the host's CREATE and ADV). */
+     * station already knows what it is looking for); the host's session
+     * id comes from the room (SCAN_RESP sessionHex, relayed from the
+     * host's CREATE) and is adopted verbatim -- the guest no longer
+     * synthesises one from the room code (that was 6 bytes of room code
+     * + 10 zero bytes, never the host's session). Nodes other than the
+     * host are unknown until JOIN/SYNC fills them in. The host's
+     * advertise data and local-communication version come from the room
+     * (SCAN_RESP hostAdvHex / lcVersion, relayed from the host's CREATE
+     * and ADV). The room code itself lives in the scan table
+     * (g_scan_room_code), not in this struct. */
     memset(o, 0, sizeof *o);
     if (f->flag & 1) o->id.intent.lc_id = f->id.intent.lc_id;
     if (f->flag & 32) o->id.intent.scene_id = f->id.intent.scene_id;
-    memcpy(&o->id.session, room->room_code, 6);
+    if (room->has_session)
+        memcpy(&o->id.session, room->session, sizeof(o->id.session));
     struct in_addr host_ip;
     if (inet_pton(AF_INET, "10.114.0.1", &host_ip) != 1) return;
     mac_from_ip(&o->common.bssid, host_ip.s_addr);
@@ -242,7 +256,7 @@ static void relay_synthesize_info(ldn_info *o, const lan_room_t *room, const ldn
      * different keys from the host and never sends. Absent stays 0. */
     if (room->has_random)
         memcpy(o->ldn.random, room->random, sizeof(o->ldn.random));
-    LOG("[lan] scan room %s: has_random %d random %02x%02x%02x%02x", room->room_code, (int)room->has_random, o->ldn.random[0], o->ldn.random[1], o->ldn.random[2], o->ldn.random[3]);
+    LOG("[lan] scan room %s: has_random %d random %02x%02x%02x%02x has_session %d session %02x%02x%02x%02x", room->room_code, (int)room->has_random, o->ldn.random[0], o->ldn.random[1], o->ldn.random[2], o->ldn.random[3], (int)room->has_session, ((uint8_t*)&o->id.session)[0], ((uint8_t*)&o->id.session)[1], ((uint8_t*)&o->id.session)[2], ((uint8_t*)&o->id.session)[3]);
     o->ldn.node_count_max = room->max_members > 0 ? room->max_members : LDN_NODES;
     o->ldn.node_count = room->member_count;
     for (int i = 0; i < LDN_NODES; i++) o->ldn.nodes[i].node_id = (int8_t)i;
@@ -277,6 +291,13 @@ static void relay_refresh_nodes(void) {
     uint8_t rr[16];
     if (dm_lan_relay_room_random(rr))
         memcpy(g_info.ldn.random, rr, sizeof(g_info.ldn.random));
+    /* The room's network session id (the host's, from CREATE / SYNC
+     * sessionHex): keep g_info.id.session in sync with it, so the guest
+     * adopts the host's session verbatim. Unknown stays as it is (the
+     * scan synthesis already filled it when the relay reported it). */
+    uint8_t rs[16];
+    if (dm_lan_relay_room_session(rs))
+        memcpy(&g_info.id.session, rs, sizeof(g_info.id.session));
     ldn_node old[LDN_NODES];
     memcpy(old, g_info.ldn.nodes, sizeof old);
     for (int i = 0; i < LDN_NODES; i++) { memset(&g_info.ldn.nodes[i], 0, sizeof(ldn_node)); g_info.ldn.nodes[i].node_id = (int8_t)i; }
@@ -511,8 +532,11 @@ static Result ldn_scan(ldn_info *out, int *count, int max, const ldn_filter *f) 
         int n = dm_lan_relay_scan(rooms, LDN_SCAN_MAX);
         if (n < 0) { LOG("[RED] [lan] relay scan failed"); return R_MITM(20); }
         pthread_mutex_lock(&g_lmu); g_nscan = 0;
-        for (int i = 0; i < n && g_nscan < LDN_SCAN_MAX; i++)
-            relay_synthesize_info(&g_scan[g_nscan++], &rooms[i], f);
+        for (int i = 0; i < n && g_nscan < LDN_SCAN_MAX; i++) {
+            relay_synthesize_info(&g_scan[g_nscan], &rooms[i], f);
+            snprintf(g_scan_room_code[g_nscan], sizeof(g_scan_room_code[g_nscan]), "%s", rooms[i].room_code);
+            g_nscan++;
+        }
     } else {
         pthread_mutex_lock(&g_lmu); g_nscan = 0;
         struct sockaddr_in b = {.sin_family = AF_INET, .sin_port = htons(LDN_PORT), .sin_addr.s_addr = g_ip | ~g_mask};
@@ -576,7 +600,7 @@ static Result ldn_create(const ldn_netconf *nc, const ldn_secconf *sc, const ldn
         if (sc->passphrase_size > 0) { int n = sc->passphrase_size < 64 ? sc->passphrase_size : 64; memcpy(pass, sc->passphrase, n); pass[n] = 0; }
         char code[8] = "";
         node_ver_seen_reset();
-        if (dm_lan_relay_create(uc->user_name, pass[0] ? pass : NULL, NULL, code, nc->lc_version, g_info.ldn.random) != 0) return R_MITM(7);
+        if (dm_lan_relay_create(uc->user_name, pass[0] ? pass : NULL, NULL, code, nc->lc_version, g_info.ldn.random, (const uint8_t *)&g_info.id.session) != 0) return R_MITM(7);
         g_ip = dm_lan_relay_virtual_ip(); g_mask = dm_lan_relay_virtual_mask();
         fake_mac(&g_info.common.bssid);
         own_node(&g_info.ldn.nodes[0], uc, nc->lc_version);
@@ -598,7 +622,7 @@ HLE_FORCE_BIG("_ZN2nn3ldn20CreateNetworkPrivateERKNS0_13NetworkConfigERKNS0_14Se
     (void)n; (void)e; if (!dm_lan_on()) return RES_FAIL; LOCKED(ldn_create(a, b, d, &((const ldn_secparam *)c)->session));
 }
 // Connect: TCP to node 0's address, our NodeInfo, then up to 3 seconds for the host's SyncNetwork (ldn_mitm waits one second and returns success either way).
-// In relay mode: JOIN the room this network was scanned from (the room code is stashed in id.session), then take the member list as the network state.
+// In relay mode: JOIN the room this network was scanned from (the room code lives in the scan table, keyed by the network's session), then take the member list as the network state.
 // No TCP to the host, no SyncNetwork packet: the relay's JOIN_OK/SYNC carry the same membership. The room password is the LDN passphrase.
 static Result ldn_connect(const ldn_info *ni, const ldn_secconf *sc, const ldn_userconf *uc, int ver) {
     pthread_mutex_lock(&g_lmu);
@@ -633,6 +657,19 @@ static Result ldn_connect(const ldn_info *ni, const ldn_secconf *sc, const ldn_u
         g_info = *ni;   /* identity (intent/session/ssid) from the scan */
         relay_refresh_nodes();   /* nodes from the relay member list */
         LOG("[lan] connected: g_info random %02x%02x%02x%02x session %02x%02x%02x%02x", g_info.ldn.random[0], g_info.ldn.random[1], g_info.ldn.random[2], g_info.ldn.random[3], ((uint8_t*)&g_info.id.session)[0], ((uint8_t*)&g_info.id.session)[1], ((uint8_t*)&g_info.id.session)[2], ((uint8_t*)&g_info.id.session)[3]);
+        /* Diagnose our own NodeInfo item (alpha14): the game must be able
+         * to locate its own node (by MAC) and verify its version before
+         * it sends. Logged once per Connect, never in the refresh loop. */
+        {
+            int own = (int)(ntohl(g_ip) & 0xff) - 1;
+            if (own >= 0 && own < LDN_NODES) {
+                ldn_node *me = &g_info.ldn.nodes[own];
+                LOG("[lan] own node %d: mac %02x:%02x:%02x:%02x:%02x:%02x ip %d.%d.%d.%d lc_version %d connected %d",
+                    own, me->mac.raw[0], me->mac.raw[1], me->mac.raw[2], me->mac.raw[3], me->mac.raw[4], me->mac.raw[5],
+                    (me->ipv4 >> 24) & 0xff, (me->ipv4 >> 16) & 0xff, (me->ipv4 >> 8) & 0xff, me->ipv4 & 0xff,
+                    (int)me->lc_version, (int)me->connected);
+            }
+        }
         memset(g_last_conn, 0, sizeof g_last_conn);
         set_state(ST_STA_CONNECTED);
         node_changes();
@@ -662,8 +699,8 @@ static Result ldn_connect(const ldn_info *ni, const ldn_secconf *sc, const ldn_u
 HLE_FORCE_BIG("_ZN2nn3ldn7ConnectERKNS0_11NetworkInfoERKNS0_14SecurityConfigERKNS0_10UserConfigEiNS0_13ConnectOptionE", LDN_WHY, Result, h_ldn_Connect,
           const void *a, const void *b, const void *c, int v, int o) { (void)o; return dm_lan_on() ? ldn_connect(a, b, c, v) : RES_FAIL; }
 // ConnectPrivate names the network by its session ID: a scan finds its host first (ldn_mitm does not implement it).
-// In relay mode the scan can find it when the session came from a previous scan (the room code is stashed in id.session);
-// a session the station got any other way cannot be matched, because the relay never publishes the host's session
+// In relay mode the scan can find it when the session came from a previous scan (the relay publishes the host's
+// session via sessionHex, so a real session matches); a session the station got any other way cannot be matched.
 HLE_FORCE_BIG("_ZN2nn3ldn14ConnectPrivateERKNS0_13NetworkConfigERKNS0_14SecurityConfigERKNS0_17SecurityParameterERKNS0_10UserConfigEiNS0_13ConnectOptionE", LDN_WHY,
           Result, h_ldn_ConnectP, const void *a, const void *b, const void *c, const void *d, int v, int o) {
     (void)o; if (!dm_lan_on()) return RES_FAIL;

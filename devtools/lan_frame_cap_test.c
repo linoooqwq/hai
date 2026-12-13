@@ -54,7 +54,7 @@ int main(int argc, char **argv)
         return 1;
     }
     char code[8] = "";
-    if (dm_lan_relay_create("Host", "testpw123", "TestRoom", code, 8317, NULL) != 0) {
+    if (dm_lan_relay_create("Host", "testpw123", "TestRoom", code, 8317, NULL, NULL) != 0) {
         fprintf(stderr, "[lan_frame_cap_test] create failed\n");
         dm_lan_relay_stop();
         return 1;
