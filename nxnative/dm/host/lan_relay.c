@@ -938,6 +938,19 @@ static void pipe_in_write(const uint8_t *frame, size_t len)
         g_frames_dropped++;
 }
 
+/* Format the first n bytes of data as lowercase hex (2*n chars + NUL).
+ * Diagnostic c-3: the first 32 bytes of a 158B game packet. */
+static void hex_dump(char *out, const uint8_t *data, size_t n)
+{
+    static const char digits[] = "0123456789abcdef";
+    size_t i;
+    for (i = 0; i < n; i++) {
+        out[2 * i] = digits[data[i] >> 4];
+        out[2 * i + 1] = digits[data[i] & 0xf];
+    }
+    out[2 * n] = '\0';
+}
+
 static void dispatch_binary(const uint8_t *data, size_t len)
 {
     uint32_t src = 0, dst = 0;
@@ -957,10 +970,25 @@ static void dispatch_binary(const uint8_t *data, size_t len)
      * relay thread. */
     if (dm_lan_pkt_dump()) {
         uint32_t s = ntohl(src), d = ntohl(dst);
-        LAN_LOG("PIPE IN %ldB <- %u.%u.%u.%u:%u %u.%u.%u.%u:%u",
-                plen,
-                (s >> 24) & 0xff, (s >> 16) & 0xff, (s >> 8) & 0xff, s & 0xff, sport,
-                (d >> 24) & 0xff, (d >> 16) & 0xff, (d >> 8) & 0xff, d & 0xff, dport);
+        if (plen == 158) {
+            /* Diagnostic c-3 (alpha16): the first 32 bytes of a 158B
+             * game packet, so the 9th case's content questions can be
+             * answered (is every 158B the same, does it carry the
+             * session, does it match the 108B beacon's header). Only
+             * 158B gets the hex, to keep the log volume down. */
+            char hex[65];
+            hex_dump(hex, payload, 32);
+            LAN_LOG("PIPE IN %ldB <- %u.%u.%u.%u:%u %u.%u.%u.%u:%u hex=%s",
+                    plen,
+                    (s >> 24) & 0xff, (s >> 16) & 0xff, (s >> 8) & 0xff, s & 0xff, sport,
+                    (d >> 24) & 0xff, (d >> 16) & 0xff, (d >> 8) & 0xff, d & 0xff, dport,
+                    hex);
+        } else {
+            LAN_LOG("PIPE IN %ldB <- %u.%u.%u.%u:%u %u.%u.%u.%u:%u",
+                    plen,
+                    (s >> 24) & 0xff, (s >> 16) & 0xff, (s >> 8) & 0xff, s & 0xff, sport,
+                    (d >> 24) & 0xff, (d >> 16) & 0xff, (d >> 8) & 0xff, d & 0xff, dport);
+        }
     }
     pipe_in_write(data, len);
 }
@@ -1494,14 +1522,27 @@ static void relay_drain_out_pipe(void)
         if (dm_lan_pkt_dump()) {
             uint32_t dst = 0;
             uint16_t dport = 0;
+            const uint8_t *payload = NULL;
             long plen = dm_lan_frame_decode(g_out_stash + 2, flen,
-                                            NULL, &dst, NULL, &dport, NULL);
+                                            NULL, &dst, NULL, &dport, &payload);
             if (plen >= 0) {
                 uint32_t d = ntohl(dst);
-                LAN_LOG("WS OUT %ldB -> %u.%u.%u.%u:%u rc=%d",
-                        plen,
-                        (d >> 24) & 0xff, (d >> 16) & 0xff,
-                        (d >> 8) & 0xff, d & 0xff, dport, rc);
+                if (plen == 158) {
+                    /* Diagnostic c-3 (alpha16): the first 32 bytes of
+                     * a 158B game packet (see dispatch_binary). Only
+                     * 158B gets the hex, to keep the log volume down. */
+                    char hex[65];
+                    hex_dump(hex, payload, 32);
+                    LAN_LOG("WS OUT %ldB -> %u.%u.%u.%u:%u rc=%d hex=%s",
+                            plen,
+                            (d >> 24) & 0xff, (d >> 16) & 0xff,
+                            (d >> 8) & 0xff, d & 0xff, dport, rc, hex);
+                } else {
+                    LAN_LOG("WS OUT %ldB -> %u.%u.%u.%u:%u rc=%d",
+                            plen,
+                            (d >> 24) & 0xff, (d >> 16) & 0xff,
+                            (d >> 8) & 0xff, d & 0xff, dport, rc);
+                }
             } else {
                 LAN_LOG("WS OUT %zuB rc=%d (undecodable frame)", flen, rc);
             }
