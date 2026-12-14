@@ -69,6 +69,21 @@ int dm_lan_relay_on(void)
     return on;
 }
 
+/* Packet dump on/off switch: DM_LAN_PKT_DUMP=1 logs one line per relay
+ * frame in and out (PIPE IN / WS OUT, diagnostic c-2). Default off.
+ * Read once, like dm_lan_relay_on(). */
+static int dm_lan_pkt_dump(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("DM_LAN_PKT_DUMP");
+        on = e && *e == '1';
+        if (on)
+            LAN_LOG("packet dump is on (DM_LAN_PKT_DUMP=1)");
+    }
+    return on;
+}
+
 const char *dm_lan_relay_url(void)
 {
     const char *u = getenv("DM_LAN_RELAY_URL");
@@ -928,10 +943,24 @@ static void dispatch_binary(const uint8_t *data, size_t len)
     uint32_t src = 0, dst = 0;
     uint16_t sport = 0, dport = 0;
     const uint8_t *payload = NULL;
-    if (dm_lan_frame_decode(data, len, &src, &dst, &sport, &dport, &payload) < 0) {
+    /* dm_lan_frame_decode returns the UDP payload length (the game
+     * packet size, e.g. 158), the same number SendTo/RecvFrom log. */
+    long plen = dm_lan_frame_decode(data, len, &src, &dst, &sport, &dport, &payload);
+    if (plen < 0) {
         g_frames_dropped++;
         LAN_LOG("dropped a malformed data frame (%zu bytes)", len);
         return;
+    }
+    /* Diagnostic c-2 (alpha15): one line per frame received from the
+     * relay, gated by DM_LAN_PKT_DUMP=1. With the host's SendTo and
+     * WS OUT lines it shows whether a packet ever reached the guest's
+     * relay thread. */
+    if (dm_lan_pkt_dump()) {
+        uint32_t s = ntohl(src), d = ntohl(dst);
+        LAN_LOG("PIPE IN %ldB <- %u.%u.%u.%u:%u %u.%u.%u.%u:%u",
+                plen,
+                (s >> 24) & 0xff, (s >> 16) & 0xff, (s >> 8) & 0xff, s & 0xff, sport,
+                (d >> 24) & 0xff, (d >> 16) & 0xff, (d >> 8) & 0xff, d & 0xff, dport);
     }
     pipe_in_write(data, len);
 }
@@ -1455,7 +1484,28 @@ static void relay_drain_out_pipe(void)
         }
         if (g_out_len < 2 + flen)
             break; /* wait for the rest */
-        relay_send_ws(WS_BINARY, g_out_stash + 2, flen);
+        /* Diagnostic c-2 (alpha15): log the frame and relay_send_ws's
+         * return, gated by DM_LAN_PKT_DUMP=1. Until now the return was
+         * ignored, so a dead WS could silently drop frames; rc=0 means
+         * the frame went onto the WS, rc=-1 means it did not. The
+         * length is the UDP payload length, the same number SendTo
+         * and PIPE IN log. */
+        int rc = relay_send_ws(WS_BINARY, g_out_stash + 2, flen);
+        if (dm_lan_pkt_dump()) {
+            uint32_t dst = 0;
+            uint16_t dport = 0;
+            long plen = dm_lan_frame_decode(g_out_stash + 2, flen,
+                                            NULL, &dst, NULL, &dport, NULL);
+            if (plen >= 0) {
+                uint32_t d = ntohl(dst);
+                LAN_LOG("WS OUT %ldB -> %u.%u.%u.%u:%u rc=%d",
+                        plen,
+                        (d >> 24) & 0xff, (d >> 16) & 0xff,
+                        (d >> 8) & 0xff, d & 0xff, dport, rc);
+            } else {
+                LAN_LOG("WS OUT %zuB rc=%d (undecodable frame)", flen, rc);
+            }
+        }
         memmove(g_out_stash, g_out_stash + 2 + flen, g_out_len - 2 - flen);
         g_out_len -= 2 + flen;
     }
