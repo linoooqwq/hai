@@ -710,7 +710,33 @@ HLE_FORCE_BIG("_ZN2nn3ldn14ConnectPrivateERKNS0_13NetworkConfigERKNS0_14Security
     if (r || !n) { LOG("[RED] [lan] ConnectPrivate: the network was not found"); return r ? r : R_MITM(30); }
     return ldn_connect(&found, b, d, v);
 }
-static Result ldn_netinfo(ldn_info *o) { if (g_state != ST_AP_CREATED && g_state != ST_STA_CONNECTED) return R_LDN_STATE; if (dm_lan_relay_on()) relay_refresh_nodes(); *o = g_info; return RES_OK; }
+static Result ldn_netinfo(ldn_info *o) { if (g_state != ST_AP_CREATED && g_state != ST_STA_CONNECTED) return R_LDN_STATE; if (dm_lan_relay_on()) relay_refresh_nodes(); *o = g_info;
+    /* Diagnostic c-5 (alpha17): dump the 0x480-byte NetworkInfo HLE
+     * returns, throttled. The game polls GetNetworkInfo ~19 times a
+     * second; a full dump every call would be ~2304 hex chars x 19/s.
+     * Dump on the first successful call, then when the content changed
+     * or 10 seconds have passed since the last dump. Gated by
+     * DM_LAN_PKT_DUMP=1. This only records what HLE returns; it cannot
+     * prove a field is wrong (no real-device control). Readout focus
+     * (case 12 section 3(b)): the always-zero fields (common.unk,
+     * accept_policy/unk1[3]/unk2/unk3[148], node unk1/unk2[16],
+     * intent.unk1[2]/unk2[4]) and the hardcoded values (SSID, channel 6,
+     * link_level 3, network_type 2, security_mode 1). */
+    if (dm_lan_pkt_dump_on()) {
+        static ldn_info last;
+        static double last_t;
+        static int have_last;
+        double now = dm_log_elapsed();
+        if (!have_last || memcmp(o, &last, sizeof *o) != 0 || now - last_t >= 10.0) {
+            char hex[2 * sizeof(ldn_info) + 1];
+            if (dm_hex_encode((const uint8_t *) o, sizeof *o, hex, sizeof hex) == 0)
+                LOG("[lan] GetNetworkInfo netinfo hex=%s", hex);
+            last = *o;
+            last_t = now;
+            have_last = 1;
+        }
+    }
+    return RES_OK; }
 HLE_FORCE("_ZN2nn3ldn14GetNetworkInfoEPNS0_11NetworkInfoE", LDN_WHY, Result, h_ldn_NetInfo, void *o) {
     if (!dm_lan_on()) return RES_FAIL;
     pthread_mutex_lock(&g_lmu); Result r = ldn_netinfo(o); pthread_mutex_unlock(&g_lmu); LT("ldn GetNetworkInfo -> %#x (state %d, %d nodes)", r, (int)g_state, g_info.ldn.node_count); return r;

@@ -66,6 +66,13 @@ extern "C" {
 
 /* Relay mode: DM_LAN_REMOTE=1 && DM_LAN=1. */
 int dm_lan_relay_on(void);
+/* Packet dump gate: DM_LAN_PKT_DUMP=1 (diagnostic c-2/c-3/c-4/c-5). */
+int dm_lan_pkt_dump_on(void);
+/* Queue overflow accounting (diagnostic c-4): hle_socket.c calls
+ * dm_lan_relay_note_queue_overflow() when the relay queue drops its
+ * oldest frame; dm_lan_relay_queue_overflows() reads the count. */
+void dm_lan_relay_note_queue_overflow(void);
+int dm_lan_relay_queue_overflows(void);
 /* This device's virtual IP (network byte order), 0 when not in a room. */
 uint32_t dm_lan_relay_virtual_ip(void);
 /* Always 255.255.0.0 (network byte order). */

@@ -38,7 +38,7 @@
 #include "mbedtls/sha1.h"
 #include "mbedtls/base64.h"
 
-#define LAN_LOG(...) do { fprintf(stderr, "[lan_relay] " __VA_ARGS__); fprintf(stderr, "\n"); } while (0)
+#define LAN_LOG(...) do { fprintf(stderr, "[lan_relay] %9.3fs ", lan_log_elapsed()); fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); } while (0)
 #define LAN_RELAY_DEFAULT_URL "wss://mika.go.altare.global/nx2a-lan"
 #define LAN_HEARTBEAT_MS 10000
 #define LAN_SILENCE_LIMIT_MS 30000
@@ -51,6 +51,20 @@ static int64_t lan_now_ms(void)
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (int64_t) ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+/* Seconds since the relay started, for LAN_LOG (diagnostic c-4): main.c's
+ * dm_log_elapsed() is the same clock the [dm] LOG macro uses, but it is
+ * not linkable from the standalone test harnesses (they do not link
+ * main.c), so the relay keeps its own zero, set lazily on first use
+ * (the race on first use is benign: two threads set nearly the same
+ * value, and the result is only a log timestamp). */
+static int64_t g_log_t0_ms;
+static double lan_log_elapsed(void)
+{
+    if (g_log_t0_ms == 0)
+        g_log_t0_ms = lan_now_ms();
+    return (lan_now_ms() - g_log_t0_ms) / 1000.0;
 }
 
 /* Config                                                              */
@@ -82,6 +96,31 @@ static int dm_lan_pkt_dump(void)
             LAN_LOG("packet dump is on (DM_LAN_PKT_DUMP=1)");
     }
     return on;
+}
+
+/* Public gate for the packet dump (diagnostic c-2/c-3/c-4/c-5): hle_ldn.c
+ * (c-5) and hle_socket.c read it through here; the static helper above
+ * stays private to this file. */
+int dm_lan_pkt_dump_on(void)
+{
+    return dm_lan_pkt_dump();
+}
+
+/* Relay queue overflows (diagnostic c-4): hle_socket.c's
+ * dm_lan_relay_deliver drops the oldest frame when the 32-item queue is
+ * full; it reports each drop here so the shutdown summary can print the
+ * count. The counter lives here (not in hle_socket.c) so the test
+ * harnesses, which do not link hle_socket.c, still link. */
+static _Atomic int g_queue_overflows;
+
+void dm_lan_relay_note_queue_overflow(void)
+{
+    g_queue_overflows++;
+}
+
+int dm_lan_relay_queue_overflows(void)
+{
+    return g_queue_overflows;
 }
 
 const char *dm_lan_relay_url(void)
@@ -951,6 +990,12 @@ static void hex_dump(char *out, const uint8_t *data, size_t n)
     out[2 * n] = '\0';
 }
 
+/* The confirmation-window sizes (case 12): c-4 dumps their full payload. */
+static int is_window_size(long plen)
+{
+    return plen == 60 || plen == 62 || plen == 76 || plen == 78;
+}
+
 static void dispatch_binary(const uint8_t *data, size_t len)
 {
     uint32_t src = 0, dst = 0;
@@ -970,14 +1015,17 @@ static void dispatch_binary(const uint8_t *data, size_t len)
      * relay thread. */
     if (dm_lan_pkt_dump()) {
         uint32_t s = ntohl(src), d = ntohl(dst);
-        if (plen == 158) {
-            /* Diagnostic c-3 (alpha16): the first 32 bytes of a 158B
-             * game packet, so the 9th case's content questions can be
-             * answered (is every 158B the same, does it carry the
-             * session, does it match the 108B beacon's header). Only
-             * 158B gets the hex, to keep the log volume down. */
-            char hex[65];
-            hex_dump(hex, payload, 32);
+        if (plen == 158 || is_window_size(plen)) {
+            /* Diagnostic c-3/c-4 (alpha16/alpha17): the first 32 bytes
+             * of a 158B game packet (c-3), and the FULL payload of a
+             * confirmation-window packet (c-4, sizes 60/62/76/78, case
+             * 12). The window packets are small (at most 78B), so the
+             * whole payload fits in the hex buffer; 158B keeps the
+             * first 32 bytes only. Only these sizes get hex, to keep
+             * the log volume down. */
+            char hex[157];
+            size_t n = plen == 158 ? 32 : (size_t) plen;
+            hex_dump(hex, payload, n);
             LAN_LOG("PIPE IN %ldB <- %u.%u.%u.%u:%u %u.%u.%u.%u:%u hex=%s",
                     plen,
                     (s >> 24) & 0xff, (s >> 16) & 0xff, (s >> 8) & 0xff, s & 0xff, sport,
@@ -1527,12 +1575,16 @@ static void relay_drain_out_pipe(void)
                                             NULL, &dst, NULL, &dport, &payload);
             if (plen >= 0) {
                 uint32_t d = ntohl(dst);
-                if (plen == 158) {
-                    /* Diagnostic c-3 (alpha16): the first 32 bytes of
-                     * a 158B game packet (see dispatch_binary). Only
-                     * 158B gets the hex, to keep the log volume down. */
-                    char hex[65];
-                    hex_dump(hex, payload, 32);
+                if (plen == 158 || is_window_size(plen)) {
+                    /* Diagnostic c-3/c-4 (alpha16/alpha17): the first 32
+                     * bytes of a 158B game packet (c-3), and the FULL
+                     * payload of a confirmation-window packet (c-4,
+                     * sizes 60/62/76/78, case 12; see dispatch_binary).
+                     * Only these sizes get the hex, to keep the log
+                     * volume down. */
+                    char hex[157];
+                    size_t n = plen == 158 ? 32 : (size_t) plen;
+                    hex_dump(hex, payload, n);
                     LAN_LOG("WS OUT %ldB -> %u.%u.%u.%u:%u rc=%d hex=%s",
                             plen,
                             (d >> 24) & 0xff, (d >> 16) & 0xff,
@@ -1805,6 +1857,13 @@ void dm_lan_relay_stop(void)
     pthread_mutex_unlock(&g_mu);
     if (ws >= 0)
         ws_close(ws);
+    /* Diagnostic c-4: shutdown summary, gated by DM_LAN_PKT_DUMP=1 (so a
+     * switch-off run stays silent). g_frames_dropped was incremented but
+     * never read until now; the queue overflow count comes from
+     * hle_socket.c via dm_lan_relay_queue_overflows(). */
+    if (dm_lan_pkt_dump())
+        LAN_LOG("relay stopped: frames dropped %d, queue overflows %d",
+                (int) g_frames_dropped, dm_lan_relay_queue_overflows());
 }
 
 int dm_lan_relay_connected(void)

@@ -93,7 +93,7 @@ int dm_lan_relay_deliver(uint32_t src_ip, uint32_t dst_ip, uint16_t src_port, ui
     if (s < 0) { if (lan_trace()) LOG("[lan] relay frame to port %u: no game socket bound to it, dropped", dst_port); return -1; }
     pthread_mutex_lock(&g_rqmu);
     lan_rq *q = &g_rq[s];
-    if (q->count == LAN_RQ_MAX) { q->head = (q->head + 1) % LAN_RQ_MAX; q->count--; }   /* full: drop the oldest */
+    if (q->count == LAN_RQ_MAX) { q->head = (q->head + 1) % LAN_RQ_MAX; q->count--; dm_lan_relay_note_queue_overflow(); }   /* full: drop the oldest (diagnostic c-4: counted, see the relay shutdown summary) */
     lan_rq_item *it = &q->items[(q->head + q->count) % LAN_RQ_MAX];
     it->src_ip = src_ip; it->src_port = src_port; it->len = len;
     memcpy(it->data, data, len);
