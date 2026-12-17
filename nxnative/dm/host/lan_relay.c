@@ -2628,9 +2628,16 @@ static void p2p_drain_socket(void)
         int src_port = ntohs(from.sin_port);
         if (dm_lan_p2p_on_packet(buf, (size_t) n, src_host, src_port) == 1)
             continue;
-        /* A late STUN response looks like a malformed frame; drop it quietly. */
-        if (n >= 20 && buf[0] == 0x01 && buf[1] == 0x01 &&
-            memcmp(buf + 4, "\x21\x12\xa4\x42", 4) == 0)
+        /* A late STUN response looks like a malformed frame; drop it quietly.
+         * The magic cookie (0x2112A442, bytes 4-7) identifies any STUN
+         * message. The old check also required the Binding success type
+         * (0x0101), so a Binding error response (0x0111) slipped through:
+         * its first two bytes (0x01, 0x11) equal the frame header's DATA/UDP,
+         * so it was delivered as a game packet (a 156-byte STUN error became
+         * a 142B read, a 58-byte one a 44B read). A relay-framed game packet
+         * can never carry the cookie here: bytes 4-7 hold IP bytes
+         * (10.114.0.x), never 0x2112A442. */
+        if (n >= 20 && memcmp(buf + 4, "\x21\x12\xa4\x42", 4) == 0)
             continue;
         pthread_mutex_lock(&g_mu);
         p2p_peer_t *peer = peer_find_by_endpoint(src_host, src_port);

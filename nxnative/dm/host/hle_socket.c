@@ -86,6 +86,12 @@ static void rq_clear_locked(int s) { memset(&g_rq[s], 0, sizeof g_rq[s]); }
 int dm_lan_relay_deliver(uint32_t src_ip, uint32_t dst_ip, uint16_t src_port, uint16_t dst_port, const uint8_t *data, size_t len) {
     (void)dst_ip;
     if (len > LAN_MAX_UDP_PAYLOAD) return -1;
+    /* Defense in depth (alpha18): a frame from our own virtual IP is never
+     * a peer packet; drop it so it can never loop back into our own receive
+     * queue. No loopback path exists today, so this changes no observable
+     * behavior. */
+    uint32_t vip = dm_lan_relay_virtual_ip();
+    if (vip != 0 && src_ip == vip) return -1;
     pthread_mutex_lock(&g_fdmu);
     int s = -1;
     for (int i = 3; i < SK_MAX; i++) if (g_fd[i] && g_sktype[i] == SOCK_DGRAM && g_skport[i] == dst_port) { s = i; break; }
