@@ -41,6 +41,11 @@
 #define LAN_LOG(...) do { fprintf(stderr, "[lan_relay] %9.3fs ", lan_log_elapsed()); fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); } while (0)
 #define LAN_RELAY_DEFAULT_URL "wss://mika.go.altare.global/nx2a-lan"
 #define LAN_HEARTBEAT_MS 10000
+/* Periodic member sync (alpha19): the server pushes a SYNC on ADV, but a
+ * missed push (or a server that predates the push) would leave the guest's
+ * member table — and its g_info.adv — frozen at join time. Poll while in a
+ * room so the table tracks every re-advertise within one interval. */
+#define LAN_SYNC_POLL_MS 2000
 #define LAN_SILENCE_LIMIT_MS 30000
 #define LAN_RECONNECT_DELAY_MS 2000
 #define LAN_SYNC_TIMEOUT_MS 5000
@@ -990,10 +995,15 @@ static void hex_dump(char *out, const uint8_t *data, size_t n)
     out[2 * n] = '\0';
 }
 
-/* The confirmation-window sizes (case 12): c-4 dumps their full payload. */
+/* Diagnostic (alpha17/alpha19): sizes that get a full-payload hex dump.
+ * The confirmation-window sizes (60/62/76/78, case 12), plus 94B and the
+ * host's 364B single packet (alpha19: their content was never captured —
+ * the 364B is the likely connection/join response), plus 158B (the host
+ * broadcast heartbeat; alpha16-18 logged only its first 32 bytes). */
 static int is_window_size(long plen)
 {
-    return plen == 60 || plen == 62 || plen == 76 || plen == 78;
+    return plen == 60 || plen == 62 || plen == 76 || plen == 78 ||
+           plen == 94 || plen == 158 || plen == 364;
 }
 
 static void dispatch_binary(const uint8_t *data, size_t len)
@@ -1015,16 +1025,16 @@ static void dispatch_binary(const uint8_t *data, size_t len)
      * relay thread. */
     if (dm_lan_pkt_dump()) {
         uint32_t s = ntohl(src), d = ntohl(dst);
-        if (plen == 158 || is_window_size(plen)) {
-            /* Diagnostic c-3/c-4 (alpha16/alpha17): the first 32 bytes
-             * of a 158B game packet (c-3), and the FULL payload of a
-             * confirmation-window packet (c-4, sizes 60/62/76/78, case
-             * 12). The window packets are small (at most 78B), so the
-             * whole payload fits in the hex buffer; 158B keeps the
-             * first 32 bytes only. Only these sizes get hex, to keep
-             * the log volume down. */
-            char hex[157];
-            size_t n = plen == 158 ? 32 : (size_t) plen;
+        if (is_window_size(plen)) {
+            /* Diagnostic c-3/c-4/c-6 (alpha16/alpha17/alpha19): the FULL
+             * payload of a dumped packet (sizes 60/62/76/78, case 12;
+             * alpha19 adds 94B, 158B and 364B — the 364B is the likely
+             * connection/join response and its content was never
+             * captured). The largest dumped packet is 364B, so the hex
+             * buffer holds 364*2+1 chars. Only these sizes get hex, to
+             * keep the log volume down. */
+            char hex[729];
+            size_t n = (size_t) plen;
             hex_dump(hex, payload, n);
             LAN_LOG("PIPE IN %ldB <- %u.%u.%u.%u:%u %u.%u.%u.%u:%u hex=%s",
                     plen,
@@ -1575,15 +1585,14 @@ static void relay_drain_out_pipe(void)
                                             NULL, &dst, NULL, &dport, &payload);
             if (plen >= 0) {
                 uint32_t d = ntohl(dst);
-                if (plen == 158 || is_window_size(plen)) {
-                    /* Diagnostic c-3/c-4 (alpha16/alpha17): the first 32
-                     * bytes of a 158B game packet (c-3), and the FULL
-                     * payload of a confirmation-window packet (c-4,
-                     * sizes 60/62/76/78, case 12; see dispatch_binary).
-                     * Only these sizes get the hex, to keep the log
-                     * volume down. */
-                    char hex[157];
-                    size_t n = plen == 158 ? 32 : (size_t) plen;
+                if (is_window_size(plen)) {
+                    /* Diagnostic c-3/c-4/c-6 (alpha16/alpha17/alpha19): the
+                     * FULL payload of a dumped packet (sizes 60/62/76/78,
+                     * case 12; alpha19 adds 94B, 158B and 364B — see
+                     * dispatch_binary). Only these sizes get the hex, to
+                     * keep the log volume down. */
+                    char hex[729];
+                    size_t n = (size_t) plen;
                     hex_dump(hex, payload, n);
                     LAN_LOG("WS OUT %ldB -> %u.%u.%u.%u:%u rc=%d hex=%s",
                             plen,
@@ -1615,10 +1624,12 @@ static void *relay_thread(void *arg)
     pthread_setname_np(pthread_self(), "lan-relay");
     int first = 1;
     int64_t next_heartbeat = 0;
+    int64_t next_sync = 0;
     while (g_running) {
         if (!g_transport_up) {
             if (relay_connect_phase() == 0) {
                 next_heartbeat = lan_now_ms() + LAN_HEARTBEAT_MS;
+                next_sync = lan_now_ms() + LAN_SYNC_POLL_MS;
                 if (first) {
                     pthread_mutex_lock(&g_mu);
                     g_start_result = 0;
@@ -1676,6 +1687,17 @@ static void *relay_thread(void *arg)
                 snprintf(hb, sizeof(hb), "{\"type\":\"HEARTBEAT\",\"seq\":%d}", ++g_seq);
                 relay_send_text(hb);
                 next_heartbeat = now + LAN_HEARTBEAT_MS;
+            }
+            if (now >= next_sync) {
+                /* Periodic member sync (alpha19): ask the server for the
+                 * current member table while in a room. The reply SYNC is
+                 * applied by the normal message path (members_set), so the
+                 * local table — and the guest's g_info.adv — tracks every
+                 * re-advertise even if a server push was missed. Fire and
+                 * forget: no waiter, no blocking of this thread. */
+                if (g_in_room)
+                    relay_send_text("{\"type\":\"SYNC\"}");
+                next_sync = now + LAN_SYNC_POLL_MS;
             }
             if (now - g_last_seen_ms > LAN_SILENCE_LIMIT_MS) {
                 LAN_LOG("no relay traffic for %d s, reconnecting",

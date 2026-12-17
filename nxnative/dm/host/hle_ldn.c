@@ -568,6 +568,34 @@ HLE_FORCE_BIG("_ZN2nn3ldn11ScanPrivateEPNS0_11NetworkInfoEPiiRKNS0_10ScanFilterE
     (void)ch; if (!dm_lan_on()) { if (n) *n = 0; return RES_FAIL; } return ldn_scan(out, n, max, f);
 }
 
+/* Diagnostic (alpha19): log the Pia session-key inputs once per
+ * CreateNetwork / Connect, so a host/guest mismatch is visible without
+ * decrypting. The adv is logged in FULL: the byte that changes between
+ * lobby and confirmation sits at adv offset 22, so a short prefix
+ * (adv[0:16]) is identical on both sides and proves nothing. */
+static void log_pia_key_inputs(const char *where)
+{
+    static const char digits[] = "0123456789abcdef";
+    char rnd[33], ses[33], adv[2 * LDN_ADV_MAX + 1];
+    int i;
+    for (i = 0; i < 16; i++) {
+        rnd[2 * i] = digits[g_info.ldn.random[i] >> 4];
+        rnd[2 * i + 1] = digits[g_info.ldn.random[i] & 0xf];
+        ses[2 * i] = digits[((const uint8_t *)&g_info.id.session)[i] >> 4];
+        ses[2 * i + 1] = digits[((const uint8_t *)&g_info.id.session)[i] & 0xf];
+    }
+    rnd[32] = ses[32] = '\0';
+    int adv_len = g_info.ldn.adv_size;
+    if (adv_len > LDN_ADV_MAX) adv_len = LDN_ADV_MAX;
+    for (i = 0; i < adv_len; i++) {
+        adv[2 * i] = digits[g_info.ldn.adv[i] >> 4];
+        adv[2 * i + 1] = digits[g_info.ldn.adv[i] & 0xf];
+    }
+    adv[2 * adv_len] = '\0';
+    LOG("[lan] pia key inputs (%s): lc_version %d ssid %.32s random %s session %s adv_size %d adv=%s",
+        where, g_my_ver, g_info.common.ssid.raw, rnd, ses, adv_len, adv);
+}
+
 // CreateNetwork: the TCP listener, then this device as node 0 (lan_discovery.cpp createNetwork); a private network keeps the session ID it is given.
 // In relay mode there is no listener: the room is the listener, and the virtual address only arrives with CREATE, so our node and BSSID are rebuilt after it
 static Result ldn_create(const ldn_netconf *nc, const ldn_secconf *sc, const ldn_userconf *uc, const ldn_session *sid) {
@@ -612,6 +640,7 @@ static Result ldn_create(const ldn_netconf *nc, const ldn_secconf *sc, const ldn
     memset(g_last_conn, 0, sizeof g_last_conn);
     set_state(ST_AP_CREATED); host_sync();
     LOG("[lan] network created: local communication ID %016llx scene %u, %d nodes at most", (unsigned long long)nc->intent.lc_id, nc->intent.scene_id, nc->node_count_max);
+    log_pia_key_inputs("CreateNetwork");
     return RES_OK;
 }
 HLE_FORCE_BIG("_ZN2nn3ldn13CreateNetworkERKNS0_13NetworkConfigERKNS0_14SecurityConfigERKNS0_10UserConfigE", LDN_WHY, Result, h_ldn_Create, const void *a, const void *b, const void *c) {
@@ -657,6 +686,7 @@ static Result ldn_connect(const ldn_info *ni, const ldn_secconf *sc, const ldn_u
         g_info = *ni;   /* identity (intent/session/ssid) from the scan */
         relay_refresh_nodes();   /* nodes from the relay member list */
         LOG("[lan] connected: g_info random %02x%02x%02x%02x session %02x%02x%02x%02x", g_info.ldn.random[0], g_info.ldn.random[1], g_info.ldn.random[2], g_info.ldn.random[3], ((uint8_t*)&g_info.id.session)[0], ((uint8_t*)&g_info.id.session)[1], ((uint8_t*)&g_info.id.session)[2], ((uint8_t*)&g_info.id.session)[3]);
+        log_pia_key_inputs("Connect");
         /* Diagnose our own NodeInfo item (alpha14): the game must be able
          * to locate its own node (by MAC) and verify its version before
          * it sends. Logged once per Connect, never in the refresh loop. */
