@@ -36,6 +36,7 @@
 #include <sys/types.h>
 #include <netdb.h>
 #include <arpa/inet.h>
+#include <netinet/tcp.h>
 
 #include "mbedtls/net_sockets.h"
 #include "mbedtls/ssl.h"
@@ -359,6 +360,10 @@ static int ws_tcp_connect(const ws_url_t *url, int timeout_ms)
         fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
         if (fd < 0)
             continue;
+        /* Disable Nagle: the relay carries tiny 60-76 B game packets and
+           Nagle would delay each send by up to ~200 ms. */
+        int one = 1;
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
         int flags = fcntl(fd, F_GETFL, 0);
         fcntl(fd, F_SETFL, flags | O_NONBLOCK);
         if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0)
