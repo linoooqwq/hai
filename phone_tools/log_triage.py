@@ -41,7 +41,7 @@ def read_log(path):
         return None
 
 
-def scan(lines):
+def scan(lines, limit=20):
     """(crash lines, red lines, error lines) in a log."""
     crashes, reds, errors = [], [], []
     for number, line in enumerate(lines, 1):
@@ -53,7 +53,7 @@ def scan(lines):
             reds.append((number, line.strip()))
         elif ERROR.search(line) and not HOST.match(line.strip()):
             errors.append((number, line.strip()))
-    return crashes, reds, errors
+    return crashes[-limit:], reds[-limit:], errors[-limit:]
 
 
 def tail(lines, count):
@@ -61,37 +61,47 @@ def tail(lines, count):
     return [(number, line.strip()) for number, line in list(enumerate(lines, 1))[-count:]]
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument('--port', default='', help="the data pack's folder (the one with log.txt)")
-    parser.add_argument('--lines', type=int, default=15, help='how many of the last lines to show (default 15)')
-    parser.add_argument('--json', action='store_true', help='print the result as JSON')
-    args = parser.parse_args()
+def context_summary(logs, verdict, max_chars=4000):
+    """A bounded prompt-sized summary; never hand the model the complete log."""
+    parts = [verdict]
+    for log in logs:
+        if not log.get('there'):
+            continue
+        parts.append(f"{log['name']}: {log['lines']} lines, "
+                     f"{log['crash_count']} crash, {log['red_count']} [RED], "
+                     f"{log['error_count']} error matches")
+        for item in log['crashes']:
+            parts.append(f"{log['name']}:{item['line']} [{item['kind']}] {item['text']}")
+        for item in log['red']:
+            parts.append(f"{log['name']}:{item['line']} [RED] {item['text']}")
+        for item in log['errors'][-5:]:
+            parts.append(f"{log['name']}:{item['line']} [error] {item['text']}")
+    return '\n'.join(parts)[:max_chars]
 
-    folder = Path(args.port) if args.port else None
-    if folder is None:
-        fail('give the data pack\'s folder (--port)')
-    if not folder.is_dir():
-        fail(f'no data pack at {folder}')
 
+def triage(folder, lines=15, max_chars=4000):
+    """Return structured, bounded evidence from a data pack's runtime logs."""
     logs = []
     for name in ('log.txt', 'log.prev.txt'):
         path = folder / name
         if not path.is_file():
             logs.append({'name': name, 'path': str(path), 'there': False})
             continue
-        lines = read_log(path)
-        crashes, reds, errors = scan(lines)
+        raw = read_log(path)
+        crashes, reds, errors = scan(raw)
         logs.append({
             'name': name, 'path': str(path), 'there': True,
-            'bytes': path.stat().st_size, 'lines': len(lines),
+            'bytes': path.stat().st_size, 'lines': len(raw),
+            'crash_count': sum(1 for line in raw if any(pattern.search(line) for pattern, _ in CRASH)),
+            'red_count': sum(1 for line in raw if RED.search(line)),
+            'error_count': sum(1 for line in raw if ERROR.search(line) and not HOST.match(line.strip())),
             'crashes': [{'line': n, 'kind': k, 'text': t} for n, k, t in crashes],
             'red': [{'line': n, 'text': t} for n, t in reds],
             'errors': [{'line': n, 'text': t} for n, t in errors],
-            'tail': [{'line': n, 'text': t} for n, t in tail(lines, args.lines)],
+            'tail': [{'line': n, 'text': t} for n, t in tail(raw, lines)],
         })
 
-    with_crash = [log for log in logs if log.get('crashes')]
+    with_crash = [log for log in logs if log.get('crash_count')]
     if with_crash:
         where = with_crash[0]['name']
         verdict = f'the crash is in {where}'
@@ -103,6 +113,30 @@ def main():
         verdict = 'no crash signature in either log'
     else:
         verdict = 'there is no log in this data pack yet'
+    return {'port': str(folder), 'verdict': verdict, 'logs': logs,
+            'context': context_summary(logs, verdict, max_chars)}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('--port', default='', help="the data pack's folder (the one with log.txt)")
+    parser.add_argument('--lines', type=int, default=15, help='how many of the last lines to show (default 15)')
+    parser.add_argument('--max-chars', type=int, default=4000,
+                        help='maximum characters in the model-facing summary (default 4000)')
+    parser.add_argument('--summary', action='store_true',
+                        help='print only the bounded model-facing summary')
+    parser.add_argument('--json', action='store_true', help='print the result as JSON')
+    args = parser.parse_args()
+
+    folder = Path(args.port) if args.port else None
+    if folder is None:
+        fail('give the data pack\'s folder (--port)')
+    if not folder.is_dir():
+        fail(f'no data pack at {folder}')
+
+    result = triage(folder, args.lines, args.max_chars)
+    logs = result['logs']
+    verdict = result['verdict']
 
     text = f'{folder}\n\n{verdict}\n'
     for log in logs:
@@ -122,7 +156,14 @@ def main():
         text += f'\nlast {args.lines} lines:\n' + table([(c['line'], c['text']) for c in log['tail']],
                                                         ('line', 'text')) + '\n'
 
-    emit(args, {'port': str(folder), 'verdict': verdict, 'logs': logs}, text)
+    if args.summary:
+        if args.json:
+            emit(args, result, result['context'])
+        else:
+            print(result['context'])
+        return 0
+    result['text'] = text
+    emit(args, result, text)
     return 0
 
 

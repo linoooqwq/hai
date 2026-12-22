@@ -98,6 +98,8 @@ import com.nx.android.R
 import com.nx.android.agent.AgentMessage
 import com.nx.android.agent.AgentPresets
 import com.nx.android.agent.AgentRole
+import com.nx.android.agent.runtime.AgentTaskDetails
+import com.nx.android.agent.runtime.AgentTaskSummary
 import dev.chrisbanes.haze.HazeInput
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.blur.HazeBlurStyle
@@ -221,6 +223,7 @@ fun AgentPanel(
     var toolsOverlay by remember { mutableStateOf<AgentMessage?>(null) }
     // the sub-agents overlay: the list of this chat's runs, and the one that is open
     var agentsOpen by remember { mutableStateOf(false) }
+    var tasksOpen by remember { mutableStateOf(false) }
     // 「贡献上游」的二次确认：导出前先问一句——玩家要拿这个包去上游提 issue
     var exportConfirm by remember { mutableStateOf(false) }
     // 这一局的用量：点头部那个占用数字才弹出来
@@ -248,6 +251,8 @@ fun AgentPanel(
         conversation.refreshModels()
         // 历史第一次打开就读：引擎起进程那零点几秒由加载态盖住
         conversation.ensureHistory()
+        conversation.refreshTasks()
+        conversation.refreshTasks()
     }
     // 首开落在真底。这个开关只有一次机会，所以别在消息还没到的时候把它烧掉：
     // 消息到了（哪怕抽屉这会儿正开着）就补上这一跟。
@@ -564,6 +569,36 @@ fun AgentPanel(
                                 modifier = Modifier.weight(1f),
                             )
                         }
+                    }
+                    GlassChip(
+                        modifier = Modifier.fillMaxWidth().height(32.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        onClick = { tasksOpen = !tasksOpen },
+                    ) {
+                        Text(stringResource(R.string.agent_task_entry), modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.labelMedium, color = AgentPalette.Ink)
+                        Text(state.tasks.size.toString(),
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                            color = AgentPalette.Ink2)
+                    }
+                    if (tasksOpen) {
+                        TaskList(state.tasks, state.selectedTask, conversation::viewTask,
+                            conversation::continueTask, conversation::restoreTask, conversation::closeTaskView)
+                    }
+                    GlassChip(
+                        modifier = Modifier.fillMaxWidth().height(32.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        onClick = { tasksOpen = !tasksOpen },
+                    ) {
+                        Text(stringResource(R.string.agent_task_entry), modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.labelMedium, color = AgentPalette.Ink)
+                        Text(state.tasks.size.toString(),
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                            color = AgentPalette.Ink2)
+                    }
+                    if (tasksOpen) {
+                        TaskList(state.tasks, state.selectedTask, conversation::viewTask,
+                            conversation::continueTask, conversation::restoreTask, conversation::closeTaskView)
                     }
                     // quick asks: they follow the page context and stay while the agent works.
                     // 只有还没开聊的新会话才给它们——开了聊就不打扰了。
@@ -1085,6 +1120,64 @@ internal fun rememberPinnedToBottom(listState: LazyListState): MutableState<Bool
  */
 internal fun shouldFollowToBottom(open: Boolean, followed: Boolean, messageCount: Int): Boolean =
     open && !followed && messageCount > 0
+
+@Composable
+private fun TaskList(
+    tasks: List<AgentTaskSummary>,
+    selected: AgentTaskDetails?,
+    onView: (String) -> Unit,
+    onContinue: (String) -> Unit,
+    onRestore: (String) -> Unit,
+    onClose: () -> Unit,
+) {
+    Column(
+        Modifier.fillMaxWidth().background(AgentPalette.Panel, RoundedCornerShape(12.dp))
+            .border(1.dp, AgentPalette.Hairline, RoundedCornerShape(12.dp)).padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        if (tasks.isEmpty()) Text(stringResource(R.string.agent_task_empty),
+            style = MaterialTheme.typography.bodySmall, color = AgentPalette.Ink2)
+        tasks.take(5).forEach { task ->
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(task.request.ifBlank { task.id }, style = MaterialTheme.typography.labelSmall,
+                    color = AgentPalette.Ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text("${task.currentStep}/${task.totalSteps} · ${task.status}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                    color = AgentPalette.Ink2)
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    TextButton(onClick = { onView(task.id) }) { Text(stringResource(R.string.agent_task_view)) }
+                    TextButton(onClick = { onContinue(task.id) }) { Text(stringResource(R.string.agent_task_continue)) }
+                    TextButton(onClick = { onRestore(task.id) }) { Text(stringResource(R.string.agent_task_restore)) }
+                }
+            }
+        }
+        selected?.let { details ->
+            HorizontalDivider(color = AgentPalette.Hairline)
+            Text(stringResource(R.string.agent_task_details, details.summary.id),
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = AgentPalette.Ink)
+            details.steps.forEach { step ->
+                val status = when (step.status) {
+                    "done" -> stringResource(R.string.agent_task_step_done)
+                    "failed" -> stringResource(R.string.agent_task_step_failed)
+                    "skipped" -> stringResource(R.string.agent_task_step_skipped)
+                    "running" -> stringResource(R.string.agent_task_step_running)
+                    else -> stringResource(R.string.agent_task_step_pending)
+                }
+                Text(stringResource(R.string.agent_task_step_line, step.number, details.steps.size,
+                    status, step.description), style = MaterialTheme.typography.labelSmall,
+                    color = if (step.status == "failed") AgentPalette.Danger else AgentPalette.Ink2)
+            }
+            if (details.conflicts.isNotEmpty()) Text(
+                stringResource(R.string.agent_task_conflict, details.conflicts.joinToString("; ")),
+                style = MaterialTheme.typography.labelSmall, color = AgentPalette.Danger)
+            else if (details.reanalyzeSteps.isNotEmpty()) Text(
+                stringResource(R.string.agent_task_reanalyze, details.reanalyzeSteps.joinToString(", ")),
+                style = MaterialTheme.typography.labelSmall, color = AgentPalette.Quick)
+            TextButton(onClick = onClose) { Text(stringResource(R.string.agent_task_close)) }
+        }
+    }
+}
 
 /**
  * 跟着底部走：markdown 是一条条排版出来的，跳过去那一刻最后一项的高度还不是最终值——

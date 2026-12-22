@@ -29,6 +29,7 @@ corpus wants anyway - see the honest boundaries in
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -973,16 +974,94 @@ def write_atomic(path: Path, data: bytes) -> None:
     tmp.replace(path)
 
 
-def fingerprint_of(paths: list[Path]) -> dict[str, float]:
-    """When the sources last changed - the index is rebuilt when they do."""
+def fingerprint_of(paths: list[Path]) -> dict[str, str]:
+    """Content fingerprints for source reuse; touching an unchanged file is harmless."""
     out = {}
     for path in paths:
         try:
-            stat = path.stat()
+            digest = hashlib.sha256()
+            with path.open("rb") as source:
+                for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                    digest.update(chunk)
         except OSError:
             continue
-        out[str(path)] = stat.st_mtime
+        out[str(path)] = digest.hexdigest()
     return out
+
+
+MEMORY_LAYERS = ("global", "device", "game", "fault", "temporary")
+
+
+def _safe_name(value: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", value.strip())[:120]
+
+
+def memory_layer_files(workspace: Path, layer: str, title_id: str = "",
+                       fault: str = "") -> list[Path]:
+    """Files for one memory layer; callers decide which layers are relevant."""
+    root = workspace / "memory"
+    if layer == "global":
+        return [workspace / "MEMORY.md"]
+    if layer == "device":
+        return [root / "device.md"]
+    if layer == "game":
+        return [root / "game" / f"{_safe_name(title_id)}.md"] if title_id else []
+    if layer == "fault":
+        directory = root / "fault"
+        if fault:
+            exact = directory / f"{_safe_name(fault)}.md"
+            if exact.is_file():
+                return [exact]
+        return sorted(directory.glob("*.md")) if directory.is_dir() else []
+    if layer == "temporary":
+        return [root / "temporary.md", workspace / "TASK_SUMMARY.md"]
+    raise ValueError(f"unknown memory layer: {layer}")
+
+
+def load_context(workspace: Path, layers: list[str] | tuple[str, ...] = ("global", "temporary"),
+                 title_id: str = "", fault: str = "", max_chars: int = 6000) -> str:
+    """Load only requested memory layers, in a bounded model-facing block."""
+    if any(layer not in MEMORY_LAYERS for layer in layers):
+        raise ValueError(f"layers must be one of: {', '.join(MEMORY_LAYERS)}")
+    blocks = []
+    remaining = max(0, max_chars)
+    for layer in layers:
+        for path in memory_layer_files(workspace, layer, title_id, fault):
+            if remaining <= 0 or not path.is_file():
+                continue
+            try:
+                text = path.read_text(encoding="utf-8").strip()
+            except OSError:
+                continue
+            if not text:
+                continue
+            block = f"[{layer}]\n{text}"[:remaining]
+            blocks.append(block)
+            remaining -= len(block) + 1
+    return "\n".join(blocks)
+
+
+def context_near_limit(tokens: int, window: int, threshold: float = 0.85) -> bool:
+    """Whether a session should save a compact task summary before the next turn."""
+    return window > 0 and tokens >= int(window * threshold)
+
+
+def task_summary(text: str, max_chars: int = 1200) -> str:
+    """Keep headings and the tail of a transcript without sending the transcript onward."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    chosen = []
+    for line in lines:
+        if line.startswith("#") or line.startswith("["):
+            chosen.append(line)
+    chosen += lines[-8:]
+    unique = list(dict.fromkeys(chosen))
+    return "\n".join(unique)[:max_chars]
+
+
+def write_task_summary(path: Path, text: str, max_chars: int = 1200) -> None:
+    """Persist the local compact summary used by the temporary layer."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_atomic(path, task_summary(text, max_chars).encode("utf-8"))
 
 
 def source_files(public_dir: Path | None, issues: list[Path],

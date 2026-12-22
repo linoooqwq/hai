@@ -4,6 +4,7 @@ import com.nx.android.agent.env.PiCatalog
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import java.io.File
+import org.json.JSONObject
 
 enum class AgentRole { USER, ASSISTANT }
 
@@ -51,7 +52,7 @@ sealed interface AgentEvent {
     data class TextDelta(val text: String) : AgentEvent
     /** 引擎的思考过程：模型自己想的那一段（不是回答） */
     data class ThinkingDelta(val text: String) : AgentEvent
-    data class ToolStarted(val card: AgentToolCard) : AgentEvent
+    data class ToolStarted(val card: AgentToolCard, val arguments: JSONObject? = null) : AgentEvent
     data class ToolFinished(val id: String, val state: AgentToolState, val resultSummary: String) : AgentEvent
     data class TurnDone(val assistantText: String, val tokens: Long = 0L) : AgentEvent
     data class Failed(val reason: AgentFailure) : AgentEvent

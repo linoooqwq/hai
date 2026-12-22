@@ -94,6 +94,14 @@ class LogTriage(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('no crash signature', result.stdout)
 
+    def test_summary_mode_is_bounded_and_keeps_the_crash(self):
+        folder = Path(tempfile.mkdtemp(prefix='nx2a_log_'))
+        (folder / 'log.txt').write_text('\n'.join(['ordinary line'] * 200) + '\nCRASH boom\n')
+        result = run('log_triage.py', '--port', folder, '--summary', '--max-chars', '300')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertLessEqual(len(result.stdout), 301)
+        self.assertIn('CRASH', result.stdout)
+
     def test_a_missing_pack_is_an_error(self):
         result = run('log_triage.py', '--port', '/nonexistent/pack')
         self.assertEqual(result.returncode, 2)
@@ -430,6 +438,34 @@ class MemorySearch(unittest.TestCase):
     """
 
     TOOL = ROOT / 'phone_tools' / 'memory_search.py'
+
+    def load_tool(self):
+        spec = importlib.util.spec_from_file_location('memory_search_context_test', self.TOOL)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def test_unchanged_source_fingerprint_is_reusable(self):
+        module = self.load_tool()
+        source = Path(tempfile.mkdtemp(prefix='nx2a_fingerprint_')) / 'memory.md'
+        source.write_text('same content')
+        first = module.fingerprint_of([source])
+        source.touch()
+        self.assertEqual(first, module.fingerprint_of([source]))
+        source.write_text('changed content')
+        self.assertNotEqual(first, module.fingerprint_of([source]))
+
+    def test_context_layers_and_task_summary_are_bounded(self):
+        module = self.load_tool()
+        workspace = Path(tempfile.mkdtemp(prefix='nx2a_layers_'))
+        (workspace / 'MEMORY.md').write_text('global')
+        (workspace / 'memory').mkdir()
+        (workspace / 'memory' / 'device.md').write_text('device')
+        self.assertIn('[global]', module.load_context(workspace, ['global']))
+        self.assertNotIn('device', module.load_context(workspace, ['global']))
+        summary = module.task_summary('# task\nnoise\n[tool]\nlast')
+        self.assertIn('# task', summary)
+        self.assertIn('[tool]', summary)
 
     DOC = """# A document
 
@@ -913,7 +949,7 @@ class ToolHousekeeping(unittest.TestCase):
                 self.assertIn('--json', result.stdout)
 
     def test_the_readme_lists_every_tool(self):
-        readme = (TOOLS / 'README.md').read_text()
+        readme = (TOOLS / 'README.md').read_text(encoding='utf-8')
         for tool in sorted(TOOLS.glob('*.py')):
             if tool.name.startswith('nx2a_common'): continue
             self.assertIn(tool.name, readme, f'{tool.name} is not in the README')

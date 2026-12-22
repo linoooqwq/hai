@@ -21,6 +21,9 @@ import com.nx.android.agent.runtime.AgentModelProfile
 import com.nx.android.agent.runtime.AgentModelStore
 import com.nx.android.agent.runtime.AgentSessionStore
 import com.nx.android.agent.runtime.AgentSettingsStore
+import com.nx.android.agent.runtime.AgentTaskDetails
+import com.nx.android.agent.runtime.AgentTaskStore
+import com.nx.android.agent.runtime.AgentTaskSummary
 import com.nx.android.core.di.ApplicationCoroutineScope
 import com.nx.android.core.storage.AppPaths
 import java.io.File
@@ -37,6 +40,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
 /** What the chat surfaces render: the conversation, the running turn, the strip's failure, the model choice. */
 data class AgentUiState(
@@ -104,6 +108,8 @@ data class AgentUiState(
      * `target` 是要切过去的会话文件；`null` 是「新会话」。
      */
     val switchAsk: AgentSwitchAsk? = null,
+    val tasks: List<AgentTaskSummary> = emptyList(),
+    val selectedTask: AgentTaskDetails? = null,
 )
 
 /**
@@ -172,6 +178,9 @@ class AgentConversationState @Inject constructor(
 
     /** 待确认的会话切换：有子任务在跑，玩家点了切会话 */
     @Volatile private var switchAsk: AgentSwitchAsk? = null
+    @Volatile private var tasks: List<AgentTaskSummary> = emptyList()
+    @Volatile private var selectedTask: AgentTaskDetails? = null
+    private val taskStore get() = AgentTaskStore(paths.agentWorkspace, paths.tool)
 
     /** 子 Agent 在跑的时候，面板要看得见它在干啥：两秒读一次它的 transcript */
     private var subagentWatch: Job? = null
@@ -268,6 +277,8 @@ class AgentConversationState @Inject constructor(
             subagentRuns = subagentRuns,
             caseProgress = caseProgress,
             switchAsk = switchAsk,
+            tasks = tasks,
+            selectedTask = selectedTask,
         )
         // markdown 的 AST 在这里备：读到的历史一落地就开始解析，首开抽屉时高度已经是最终值。
         markdownCache.ensureAll(conversation.messages, conversation.streamingId)
@@ -514,6 +525,69 @@ class AgentConversationState @Inject constructor(
         activeProfileId = models.activeId()
         config = settings.config
         publish()
+    }
+
+    fun refreshTasks() {
+        scope.launch(Dispatchers.IO) {
+            val store = taskStore
+            tasks = store.list()
+            selectedTask = selectedTask?.let { runCatching { store.inspect(it.summary.id) }.getOrNull() }
+            withContext(Dispatchers.Main.immediate) { publish() }
+        }
+    }
+
+    fun viewTask(id: String) {
+        scope.launch(Dispatchers.IO) {
+            selectedTask = runCatching { taskStore.inspect(id) }.getOrNull()
+            withContext(Dispatchers.Main.immediate) { publish() }
+        }
+    }
+
+    fun closeTaskView() {
+        selectedTask = null
+        publish()
+    }
+
+    fun continueTask(id: String) {
+        scope.launch(Dispatchers.IO) {
+            val detail = runCatching { taskStore.inspect(id) }.getOrNull() ?: return@launch
+            val instruction = if (detail.canContinue) {
+                "Continue task ${detail.summary.id}. Re-read its state and verify completed steps before proceeding: ${detail.request}"
+            } else {
+                "Re-analyze task ${detail.summary.id} because its recorded files conflict. Report the conflict before editing: ${detail.request}"
+            }
+            withContext(Dispatchers.Main.immediate) {
+                draft = instruction
+                selectedTask = detail
+                publish()
+            }
+        }
+    }
+
+    fun restoreTask(id: String) {
+        scope.launch(Dispatchers.IO) {
+            val store = taskStore
+            val detail = runCatching { store.inspect(id) }.getOrNull() ?: return@launch
+            if (!detail.canContinue) {
+                selectedTask = detail
+                withContext(Dispatchers.Main.immediate) { publish() }
+                return@launch
+            }
+            val state = store.read(id)
+            val changed = state.optJSONArray("changedPaths") ?: return@launch
+            for (index in 0 until changed.length()) {
+                val entry = changed.optJSONObject(index) ?: continue
+                val path = entry.optString("path")
+                val expected = entry.optString("sha256")
+                if (!store.restore(id, path, expected, state)) {
+                    selectedTask = store.inspect(id)
+                    withContext(Dispatchers.Main.immediate) { publish() }
+                    return@launch
+                }
+            }
+            selectedTask = store.inspect(id)
+            withContext(Dispatchers.Main.immediate) { publish() }
+        }
     }
 
     /** The input box is controlled: closing the drawer must not eat the player's half-typed words. */

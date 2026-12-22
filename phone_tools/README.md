@@ -25,7 +25,7 @@ On the phone they live at `$NX2A_REPO/tools/` (`NX2A_REPO` is the app's `files/t
 |---|---|
 | `port_status.py` | every data pack on the phone in one table: the game, its title ID, its status, and whether it crashed |
 | `mem_layout.py` | a game's memory layout: the alias window, the stack and the heap, in both notations |
-| `log_triage.py` | a run's log: the crash's signature, the last errors, and which log holds the backtrace |
+| `log_triage.py` | a run's log: the crash's signature, the last errors, and which log holds the backtrace; `--summary` emits bounded model-facing evidence |
 | `builds.py` | the build history: what was built, how it went, where the failing one went wrong |
 | `card.py` | what is on a game card, and what the porter makes of it (a card rebuilt with the update inside) |
 | `card_split.py` | cut a card into one NSP per title (the base game, its update, its DLCs), flat in a folder next to the card itself (`<card name>-<title ID>/`, unless the player names another folder) |
@@ -35,7 +35,7 @@ On the phone they live at `$NX2A_REPO/tools/` (`NX2A_REPO` is the app's `files/t
 | `upstream_pr.py` | the upstream's PRs and issues on GitHub that mention the symptom (the fix may already exist) |
 | `gamespec_pack.py` | a game's case file, packed into a zip the player can hand to the upstream (the document, the files that were changed, the manifest, and the diff against the originals when the case file has them) |
 | `memory_embed.py` | the static embedding model as a lookup table: the model artifact (5.6 MB) turned into a vector for a text, in plain python, no numpy |
-| `memory_search.py` | the search over what this phone knows: the upstream's pull requests, the knowledge documents, the closed issues and the player's own cases, in one index, with the pull request and issue numbers on every hit |
+| `memory_search.py` | the search over what this phone knows, plus layered memory loading, task summaries and content fingerprints for reusing unchanged analyses |
 
 ## Adding a tool
 
