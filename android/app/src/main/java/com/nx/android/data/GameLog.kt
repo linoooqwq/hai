@@ -1,6 +1,7 @@
 package com.nx.android.data
 
 import java.io.File
+import java.io.RandomAccessFile
 
 /**
  * The game's runtime log: the host writes its whole stderr into `log.txt` in the game's data pack
@@ -47,6 +48,43 @@ object GameLog {
         previousInPack(pack)?.let { PREV_FILE to it },
         rebuildInPack(pack)?.let { REBUILD_FILE to it },
     )
+
+    /**
+     * The tail of a log: its last [maxLines] lines, read from the end of the file (at most
+     * [TAIL_READ_BYTES] are read, so a multi-megabyte log is never loaded whole). A line is kept
+     * at [MAX_LINE_CHARS] characters at most, so one huge line cannot eat the whole text. Null
+     * when the file is missing or unreadable.
+     */
+    fun tail(file: File?, maxLines: Int): List<String>? {
+        if (file == null || maxLines <= 0) return null
+        return runCatching<List<String>?> {
+            if (!file.isFile) return@runCatching null
+            val size = file.length()
+            if (size <= 0L) return@runCatching emptyList()
+            val want = minOf(size, TAIL_READ_BYTES.toLong()).toInt()
+            val start = size - want
+            val buffer = ByteArray(want)
+            RandomAccessFile(file, "r").use { raf ->
+                raf.seek(start)
+                raf.readFully(buffer)
+            }
+            var text = String(buffer, Charsets.UTF_8)
+            // a chunk that did not start at the file's beginning cut the first line in half
+            if (start > 0L) {
+                val firstBreak = text.indexOf('\n')
+                if (firstBreak >= 0) text = text.substring(firstBreak + 1)
+            }
+            val lines = text.split('\n').map { it.trimEnd('\r').take(MAX_LINE_CHARS) }
+            val whole = if (lines.isNotEmpty() && lines.last().isEmpty()) lines.dropLast(1) else lines
+            whole.takeLast(maxLines)
+        }.getOrNull()
+    }
+
+    /** One line of a tail, as most it is kept: a log line is a few hundred characters at most */
+    private const val MAX_LINE_CHARS = 8 * 1024
+
+    /** How much of a log's end is read at most */
+    private const val TAIL_READ_BYTES = 512 * 1024
 
     /**
      * The bundle in dest: the device, the game and the logs of that pack.

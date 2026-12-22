@@ -18,7 +18,7 @@ import org.json.JSONObject
  * 才带这个块。
  */
 data class AgentCaseStatus(
-    /** fixed（修好了）/ not-fixed（试过没成）/ open（还开着）；待确认走确认门，不走这里。 */
+    /** fixed（已验证）/ not-fixed（试过没成）/ open（还开着）/ needs-device-test（等玩家实机验证）。 */
     val status: String,
     /** 那局的 title ID：「去跑一下」要知道跑哪一局。 */
     val ids: String = "",
@@ -32,8 +32,8 @@ object CaseStatusFormat {
     /** 围栏块的名字：助手写 ```nx-case */
     const val FENCE = "nx-case"
 
-    /** 助手会说的三种状态。别的（待确认、没写）都不算。 */
-    val STATUSES = setOf("fixed", "not-fixed", "open")
+    /** 助手会说的案例状态；计划待玩家批准仍由确认门处理，不属于这里。 */
+    val STATUSES = setOf("fixed", "not-fixed", "open", "needs-device-test")
 
     private val BLOCK = Regex("```$FENCE[ \\t]*\\r?\\n(.*?)```", RegexOption.DOT_MATCHES_ALL)
 

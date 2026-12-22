@@ -12,6 +12,40 @@ import org.junit.Test
  */
 class AgentConversationTest {
 
+    @Test
+    fun `device test status survives completed turns history and follow ups`() {
+        val answer = """
+            Please test on the phone.
+            ```nx-case
+            {"status": "needs-device-test", "ids": "0100E8B028B54000", "summary": "Test the intro"}
+            ```
+        """.trimIndent()
+        val expected = AgentCaseStatus("needs-device-test", "0100E8B028B54000", "Test the intro")
+        val turn = AgentConversation()
+        turn.begin()
+        turn.apply(AgentEvent.TextDelta(answer))
+        turn.apply(AgentEvent.TurnDone(answer))
+        val history = AgentConversation()
+        history.load(listOf(AgentMessage(1L, AgentRole.ASSISTANT, answer)))
+        val followUp = AgentConversation()
+        followUp.followUp(AgentEvent.TextDelta(answer))
+        followUp.followUp(AgentEvent.FollowUp(answer))
+        val unstreamed = AgentConversation()
+        unstreamed.followUp(AgentEvent.FollowUp(answer))
+        for (conversation in listOf(turn, history, followUp, unstreamed)) {
+            assertEquals(expected, conversation.messages.last().caseStatus)
+            assertEquals("Please test on the phone.", conversation.messages.last().text)
+            val restored = AgentConversation()
+            restored.load(conversation.messages)
+            assertEquals(expected, restored.messages.last().caseStatus)
+        }
+        val user = AgentConversation()
+        user.say(answer)
+        assertNull(user.messages.last().caseStatus)
+        assertEquals(answer, user.messages.last().text)
+    }
+
+
     private fun card(id: String, state: AgentToolState = AgentToolState.RUNNING) =
         AgentToolCard(id = id, name = "bash", argsSummary = "ls -l", state = state)
 

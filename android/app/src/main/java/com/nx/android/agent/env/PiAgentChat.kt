@@ -18,10 +18,15 @@ import com.nx.android.agent.runtime.AgentEngineStore
 import com.nx.android.agent.runtime.AgentExtensions
 import com.nx.android.agent.runtime.AgentSessionStore
 import com.nx.android.agent.runtime.AgentSettingsStore
+import com.nx.android.agent.runtime.AgentTaskStore
+import com.nx.android.agent.runtime.AgentTaskTurn
 import com.nx.android.agent.runtime.AgentWorkspace
+import com.nx.android.agent.runtime.VerificationEvidence
 import com.nx.android.agent.runtime.composeTurn
 import com.nx.android.agent.runtime.deviceState
 import com.nx.android.agent.tools.AgentTools
+import com.nx.android.appstate.LibraryState
+import com.nx.android.data.Gamespec
 import com.nx.android.domain.environment.GuestProcessLauncher
 import java.io.File
 import java.io.IOException
@@ -63,6 +68,7 @@ class PiAgentChat @Inject constructor(
     private val sessionStore: AgentSessionStore,
     private val catalog: PiSessionCatalog,
     private val engine: AgentEngineStore,
+    private val library: LibraryState,
 ) : AgentChat {
 
     private companion object {
@@ -356,14 +362,18 @@ class PiAgentChat @Inject constructor(
 
         val composed = composeTurn(
             userText,
-            workspace.readMemory(),
+            workspace.readMemory(userText),
             deviceState = deviceState(
                 BuildConfig.VERSION_NAME,
                 tools.libraryStatus(),
                 DEVICE_STATE_CHARS,
             ),
+            verification = verificationEvidence(),
         )
 
+        val taskRoot = runCatching { guest.guestEnv()["NX2A_REPO"] }
+            .getOrNull()?.takeIf { it.isNotBlank() }?.let { File(it) } ?: workspace.root
+        val task = AgentTaskTurn(AgentTaskStore(workspace.root, taskRoot), userText, System.currentTimeMillis())
         val turn = TurnState()
         synchronized(routeLock) {
             // 这一轮排在第几个引擎轮次：引擎正忙着就排它后面，空着就是下一个
@@ -382,7 +392,13 @@ class PiAgentChat @Inject constructor(
             }
             for (ev in turn.events) {
                 when (ev) {
-                    is EngineEvent.For -> send(ev.event)
+                    is EngineEvent.For -> {
+                        if (!task.observe(ev.event, System.currentTimeMillis())) {
+                            task.stopped(System.currentTimeMillis())
+                            abort()
+                        }
+                        send(ev.event)
+                    }
                     is EngineEvent.Settled -> break
                 }
             }
@@ -398,6 +414,7 @@ class PiAgentChat @Inject constructor(
                 died = true
             }
         } finally {
+            if (!turn.settled) task.stopped(System.currentTimeMillis())
             synchronized(routeLock) {
                 if (activeTurn === turn) activeTurn = null
             }
@@ -405,6 +422,12 @@ class PiAgentChat @Inject constructor(
         if (died) return@channelFlow
 
         sessionTokens = maxOf(sessionTokens, turn.ledger.context)
+        workspace.saveTaskSummaryIfNeeded(
+            sessionTokens,
+            sessionWindow,
+            "# task\n$userText\n[assistant]\n${turn.answer}",
+        )
+        var reportedCostUsd: Double? = null
         // 轮次收尾，引擎闲下来了：问一次它现在在哪个会话文件（新会话的第一问会开新文件）。
         // 名字与指针都在这里落：新会话写上名字（玩家第一句话的前 16 字），指针指过去。
         withContext(Dispatchers.IO) {
@@ -418,8 +441,54 @@ class PiAgentChat @Inject constructor(
                     JSONObject().put("type", "set_session_name").put("name", userText.take(TITLE_CHARS)),
                 )
             }
+            val stats = rpc(JSONObject().put("type", "get_session_stats"))
+            val data = stats?.optJSONObject("data")
+            if (data != null) {
+                sessionUsage = sessionUsageOf(data)
+                if (data.has("cost")) {
+                    val value = data.optDouble("cost", Double.NaN)
+                    if (value.isFinite() && value > 0.0) reportedCostUsd = value
+                }
+            }
         }
-        send(AgentEvent.TurnDone(turn.answer.toString().trim(), turn.ledger.tokens))
+        val finishedAt = System.currentTimeMillis()
+        val done = AgentEvent.TurnDone(turn.answer.toString().trim(), turn.ledger.tokens)
+        val allowedByTokens = task.observe(done, finishedAt)
+        val allowedByCost = task.reportCost(reportedCostUsd, finishedAt)
+        if (!allowedByTokens || !allowedByCost) {
+            task.stopped(finishedAt)
+            abort()
+        }
+        send(done)
+    }
+
+    /**
+     * The read-only evidence of the player's last device test for the newest case: the case's
+     * recent events (gamespec/<title ID>/events.jsonl) and the tails of that game's runtime logs
+     * in its data pack (log.txt / log.prev.txt / rebuild.log).
+     *
+     * Empty when there is no case or no log yet (the turn then reads exactly as before). A failure
+     * reading the evidence is logged and treated as no evidence — it never fails the turn.
+     */
+    private suspend fun verificationEvidence(): String = try {
+        val nxHome = File(requireNotNull(guest.guestEnv()["NX2A_HOME"]) { "NX2A_HOME is not set in the guest env" })
+        withContext(Dispatchers.IO) {
+            val caseDir = Gamespec.recentCaseDir(nxHome)
+            if (caseDir == null) {
+                ""
+            } else {
+                val titleId = caseDir.name
+                // the pack the library knows for that title ID: the same pack the game card runs
+                val entry = library.visible().firstOrNull { it.titleId.equals(titleId, ignoreCase = true) }
+                val pack = entry?.pack?.pack ?: entry?.imported?.path?.let(::File)
+                VerificationEvidence.read(nxHome, caseDir, pack)
+            }
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.d(TAG, "verification evidence unavailable: ${e.message}")
+        ""
     }
 
     /**
@@ -653,6 +722,7 @@ class PiAgentChat @Inject constructor(
                             state = AgentToolState.RUNNING,
                             subagent = call,
                         ),
+                        arguments = args,
                     ),
                 )
             }

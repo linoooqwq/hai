@@ -58,8 +58,16 @@ next session) where this game stands:
 - stage 2 - it builds but misbehaves (crash, black, garble, freeze, missing, memory,
   shader, audio, movie)
 - stage 3 - it runs badly (perf)
-- stage 4 - the player has to confirm that it is playable
+- stage 4 - the player has to confirm that it is playable (status: needs-device-test)
 - stage 5 - it can go upstream
+
+At stage 4 the app reads the verification back: in the next conversation turn the main session
+sees a `[verification]` block (the case's newest events from events.jsonl - process_exit,
+runtime_rebuild, launch_failed - and the last lines of that game's logs: log.txt, log.prev.txt,
+rebuild.log). It is reported to the player as the verification result: the main session states
+what the evidence shows and asks the player to confirm on the phone whether the game is playable.
+Nothing is fixed automatically from that block - a fix starts only after the player's own
+confirmation, and the block is never a reason for the main session to spawn a worker by itself.
 
 The stage is the symptom class, so the search already knows it: `--symptom build`,
 `--symptom perf`, `--symptom black` narrow the corpus to one stage.
@@ -152,6 +160,14 @@ should be) and answer the main session. A half-answer that is written down can b
 up; an answer that never comes cannot.
 
 ## Fix phase (only when the task says the player has confirmed)
+The engine enforces the task budgets (elapsed time, tool calls, compile attempts, cost and
+output tokens) and records pre-attempt snapshots and automatic rollback on failed builds.
+The remaining limits are instructions to this agent: before making changes, agree with the
+player on a maximum number of compile retries, an elapsed-time budget, and a cost budget for
+this fix. Record the limits, start time, attempt count and known cost in the case file. If a
+limit is reached, or the actual cost cannot be established, stop and report the reason
+instead of starting another attempt. Do not claim that an unavailable cost is zero.
+
 1. Read the entry marked "(status: pending approval)" in the case
    file and fix exactly that - do not invent a different approach. It carries the plan:
    work through it item by item and tick each item in the entry's Plan list as it is done
@@ -166,8 +182,27 @@ up; an answer that never comes cannot.
    under orig/ in the case folder (gamespec/<title ID>/orig/<path>), creating the folders as needed.
    The exported zip's diff is made from that original - without it the pack carries whole files only,
    and nobody can see what you actually changed.
+   Before each compile attempt, also save a separate pre-attempt snapshot of every file the
+   attempt will change, without replacing orig/ or an earlier snapshot. Record which files
+   did not exist before the attempt. If a complete snapshot cannot be made, do not edit.
 4. Change the files under nxnative/ in $NX2A_REPO, then re-run the port to verify.
-5. Close the case. Four things, and all four are needed before the case is closed:
+   If compilation fails, record the failure and restore each file changed in this
+   attempt from its pre-attempt snapshot before analysing the failure. Preserve the
+   failed patch and compiler diagnostics in the case folder. Do not overwrite a file
+   that changed independently since the attempt: stop and ask the player instead.
+   Remove a file created by the attempt only if it still matches that attempt's output;
+   otherwise stop and ask the player. If any restore fails, stop and report the paths.
+   Re-analyse the failure against the restored files; do not retry the same change
+   unchanged. Count each retry and check all three limits before starting it. A new
+   fix outside the approved plan requires the player's confirmation.
+5. When the change is complete but device verification is missing, set the entry to
+   "(status: needs-device-test)", keep stage 4 unchecked, and report what the player must
+   test on the phone. Ask the main session to show needs-device-test, not fixed. Record
+   the changed files and evidence so far; the case stays open. Only after the player
+   confirms it is playable may the status become fixed and stage 4 be checked.
+   What the block shows is evidence for the reply, not a verdict: the player's confirmation is
+   still what checks stage 4.
+   To close the case, all four things below are needed:
    a. the status becomes "(status: fixed)" or "(status: not-fixed)", and the entry says
       what the verification showed;
    b. the files you changed are in files/ under their path in the tool tree, and fix.md
@@ -200,8 +235,9 @@ up; an answer that never comes cannot.
    perf, audio, movie, feature. The person at the computer pastes that object into the
    knowledge base's corpus, and the next game with the same symptom finds it there.
 
-The statuses are four: "(status: pending approval)" (a plan waiting for the player),
-"(status: fixed)" (fixed and verified), "(status: not-fixed)" (tried, it did not work) and
+The statuses are five: "(status: pending approval)" (a plan waiting for the player),
+"(status: needs-device-test)" (change complete, awaiting device verification at stage 4),
+"(status: fixed)" (fixed and verified, with the player confirming it is playable), "(status: not-fixed)" (tried, it did not work) and
 "(status: open)" (found, but there is nothing to execute yet - the player decides what to do about
 it). Only "pending approval" is a plan the player can confirm.
 

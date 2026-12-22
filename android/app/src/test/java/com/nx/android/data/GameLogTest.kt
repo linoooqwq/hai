@@ -139,6 +139,40 @@ class GameLogTest {
     }
 
     @Test
+    fun theTailIsTheLastLinesAndNothingForAMissingLog() {
+        val pack = packWithLog((1..40).joinToString("\n") { "line $it" } + "\n")
+        val tail = GameLog.tail(GameLog.inPack(pack), 30)
+        assertEquals(30, tail?.size)
+        assertEquals("line 11", tail?.first())
+        assertEquals("line 40", tail?.last())
+        assertEquals(listOf("line 39", "line 40"), GameLog.tail(File(pack, "log.txt"), 2))
+        assertNull("a game that never ran has no tail", GameLog.tail(GameLog.inPack(tmp()), 30))
+        assertEquals(emptyList<String>(), GameLog.tail(File(pack, "log.txt").apply { writeText("") }, 30))
+        File(pack, "log.txt").writeText("x".repeat(20_000) + "\nend\n")
+        val long = GameLog.tail(File(pack, "log.txt"), 1)
+        assertEquals("the newest line survives a huge older one", listOf("end"), long)
+        val cut = GameLog.tail(File(pack, "log.txt"), 2)
+        assertEquals("a long line is cut, not kept whole", 8 * 1024, cut?.first()?.length)
+    }
+
+    @Test
+    fun theTailOfABigLogIsReadFromTheEnd() {
+        val pack = tmp()
+        val big = File(pack, "log.txt")
+        big.bufferedWriter().use { w ->
+            for (i in 1..200_000) w.write("line $i\n")
+        }
+        assertTrue("the log is bigger than the read window", big.length() > 512 * 1024)
+        val tail = GameLog.tail(big, 30)
+        assertEquals(30, tail?.size)
+        assertEquals("line 199971", tail?.first())
+        assertEquals("line 200000", tail?.last())
+        val huge = File(pack, "rebuild.log")
+        huge.writeText("x".repeat(600_000) + "\nend\n")
+        assertEquals(listOf("end"), GameLog.tail(huge, 1))
+    }
+
+    @Test
     fun theGamesFactsSayWhoItIs() {
         val facts = GameLog.facts("歧路旅人0", "01001300232F4000", "1.0.5", "playable")
         assertTrue(facts.contains("game: 歧路旅人0"))

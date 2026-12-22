@@ -310,6 +310,8 @@ internal fun CaseStatusCard(
     val (label, hint, canRun) = when (status.status) {
         "fixed" ->
             Triple(stringResource(R.string.agent_case_fixed), stringResource(R.string.agent_case_fixed_hint), true)
+        "needs-device-test" ->
+            Triple(stringResource(R.string.agent_case_device_test), stringResource(R.string.agent_case_device_test_hint), true)
         "not-fixed" ->
             Triple(stringResource(R.string.agent_case_not_fixed), stringResource(R.string.agent_case_not_fixed_hint), false)
         else ->

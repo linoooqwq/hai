@@ -20,15 +20,26 @@ internal fun deviceState(version: String, library: String, budget: Int): String 
 }
 
 /**
- * The player's words as the model reads them: the memory block rides ahead, the words come last.
- * Pure function — the JVM tests drive it.
+ * The player's words as the model reads them: the device block and the memory ride ahead, then the
+ * verification evidence (the case's events and the game's log tails, when there is any), the words
+ * come last. Pure function — the JVM tests drive it.
+ *
+ * The verification block is read-only evidence of the player's last run; it never triggers a fix by
+ * itself — the assistant states it and waits for the player's confirmation.
  */
-internal fun composeTurn(userText: String, memory: String = "", deviceState: String = ""): String {
+internal fun composeTurn(
+    userText: String,
+    memory: String = "",
+    deviceState: String = "",
+    verification: String = "",
+): String {
     val hasDevice = deviceState.isNotBlank()
     val hasMemory = memory.isNotBlank()
-    if (!hasDevice && !hasMemory) return userText
+    val hasVerification = verification.isNotBlank()
+    if (!hasDevice && !hasMemory && !hasVerification) return userText
     val sb = StringBuilder()
     if (hasDevice) sb.append("[device] ").append(deviceState.trim()).append('\n')
     if (hasMemory) sb.append("[memory] ").append(memory.trim()).append('\n')
+    if (hasVerification) sb.append("[verification] ").append(verification.trim()).append('\n')
     return sb.append("player says: ").append(userText).toString()
 }

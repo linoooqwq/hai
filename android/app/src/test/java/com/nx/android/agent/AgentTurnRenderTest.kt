@@ -42,4 +42,35 @@ class AgentTurnRenderTest {
         assertTrue(composed.indexOf("[device]") < composed.indexOf("[memory]"))
         assertTrue(composed.endsWith("player says: 试试"))
     }
+
+    @Test
+    fun `without verification evidence the turn is exactly as before`() {
+        val before = "[device] app version: 0.4.0\n[memory] 记得的那件事\nplayer says: 试试"
+        assertEquals(before, composeTurn("试试", "记得的那件事", "app version: 0.4.0"))
+        assertEquals(before, composeTurn("试试", "记得的那件事", "app version: 0.4.0", ""))
+        assertEquals(before, composeTurn("试试", "记得的那件事", "app version: 0.4.0", "  \n"))
+    }
+
+    @Test
+    fun `verification evidence rides after the memory and before the words`() {
+        val evidence = "--- log.txt (last 2 lines) ---\n[dm] line one\n[dm] line two"
+        val composed = composeTurn("试试", "记得的那件事", "app version: 0.4.0", evidence)
+
+        val device = composed.indexOf("[device]")
+        val memory = composed.indexOf("[memory]")
+        val verification = composed.indexOf("[verification]")
+        val words = composed.indexOf("player says: ")
+        assertTrue(device in 0 until memory)
+        assertTrue(memory < verification)
+        assertTrue(verification < words)
+        assertTrue(composed.substring(verification).startsWith("[verification] $evidence\nplayer says: 试试"))
+        assertTrue(composed.endsWith("player says: 试试"))
+    }
+
+    @Test
+    fun `verification evidence alone still composes a turn`() {
+        val composed = composeTurn("试试", "", "", "recent events:\n  [1] launch_failed")
+
+        assertEquals("[verification] recent events:\n  [1] launch_failed\nplayer says: 试试", composed)
+    }
 }

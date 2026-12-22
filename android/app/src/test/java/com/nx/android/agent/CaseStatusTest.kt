@@ -14,6 +14,28 @@ import org.junit.Test
 class CaseStatusTest {
 
     @Test
+    fun `device verification is distinct from pending work and plan approval`() {
+        val (_, status) = CaseStatusFormat.extract(
+            """
+            ```nx-case
+            {"status": " NEEDS-DEVICE-TEST ", "ids": "0100E8B028B54000", "summary": "Test the intro"}
+            ```
+            """.trimIndent()
+        )
+        assertEquals(AgentCaseStatus("needs-device-test", "0100E8B028B54000", "Test the intro"), status)
+        for (unknown in listOf("pending", "pending approval", "unknown")) {
+            assertNull(CaseStatusFormat.extract(
+                """
+                ```nx-case
+                {"status": "$unknown"}
+                ```
+                """.trimIndent()
+            ).second)
+        }
+    }
+
+
+    @Test
     fun `the block is taken out of the answer`() {
         val answer = """
             The crash is gone: the second renderer has its own thread now.
