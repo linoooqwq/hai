@@ -214,53 +214,72 @@ def driver_archive(cache: Path, out: Path):
     return target
 
 
-# The assistant's engine (Pi): it travels inside the environment, so a player has the assistant without
-# downloading anything. The packages live in the pi-respack repository's releases; the newest one goes in.
+# The assistant's engine (Pi): the version and compatibility contract live in engine-versions.json.
 ENGINE_REPO = 'https://github.com/NixPort/pi-respack'
-ENGINE_FEED = f'{ENGINE_REPO}/releases.atom'
-ENGINE_PACKAGE = re.compile(r'(pi-agent-r[A-Za-z0-9._-]+\.zip)')
+ENGINE_PACKAGE = re.compile(r'pi-agent-r[A-Za-z0-9._-]+\.zip')
+ENGINE_VERSIONS = Path(__file__).with_name('engine-versions.json')
+
+
+class EngineCompatibilityError(SystemExit):
+    pass
 
 
 def fetch_body(url: str) -> str:
-    """A page's body (the release feed and the asset list are small ones)"""
+    """A page's body (the asset list is a small one)"""
     req = urllib.request.Request(url, headers={'User-Agent': 'nx2android-android-apk'})
     with urllib.request.urlopen(req, timeout=60) as r:
         return r.read().decode('utf-8', 'replace')
 
 
 def engine_release():
-    """The newest release's tag and the engine package it carries (None when the repository did not answer)"""
-    feed = fetch_body(ENGINE_FEED)
-    tag = None
-    for body in re.findall(r'<entry>(.*?)</entry>', feed, re.S):
-        m = re.search(r'/releases/tag/([^"<>/]+)', body)
-        if m:
-            tag = m.group(1)
-            break
-    if not tag: return None
-    html = fetch_body(f'{ENGINE_REPO}/releases/expanded_assets/{tag}')
-    names = ENGINE_PACKAGE.findall(html)
-    return (tag, names[0]) if names else None
+    """The newest release's tag and the engine package it carries"""
+    api = f'https://api.github.com/repos/NixPort/pi-respack/releases/latest'
+    req = urllib.request.Request(api, headers={'User-Agent': 'nx2android-android-apk'})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        release = json.loads(r.read())
+    tag = str(release.get('tag_name', ''))
+    names = [str(a.get('name', '')) for a in release.get('assets', [])]
+    packages = [name for name in names if ENGINE_PACKAGE.fullmatch(name)]
+    if not tag or not packages:
+        raise RuntimeError('no engine package in the latest release')
+    return tag, packages[0]
 
 
-def engine_package(cache: Path) -> Path:
-    """The engine package the app ships: the newest one the repository carries, fetched once and kept in the
-    cache (the download needs the network)."""
+def pinned_engine_release(pin: dict) -> tuple[str, str]:
+    """The release tag and package name for the pinned engine version."""
+    expected = str(pin.get('version', '')).strip()
+    name = f'pi-agent-{expected}.zip'
+    if not expected or not ENGINE_PACKAGE.fullmatch(name):
+        raise SystemExit(f'android-apk: engine pin {expected!r} is not a release version')
+    tag = str(pin.get('tag', '')).strip()
+    if not tag:
+        tag = f'v{expected[1:]}' if expected.startswith('r') else f'v{expected}'
+    return tag, name
+
+
+def track_latest_enabled(track_latest: bool | None = None) -> bool:
+    """Development tracking is opt-in through an explicit switch or environment variable."""
+    if track_latest is None:
+        return os.environ.get('NX2A_ENGINE_TRACK_LATEST') == '1'
+    return bool(track_latest)
+
+
+def engine_package(cache: Path, track_latest: bool | None = None) -> Path:
+    """Use the manifest's pinned engine, unless explicitly asked to track latest."""
+    versions = json.loads(ENGINE_VERSIONS.read_text(encoding='utf-8'))
+    track_latest = track_latest_enabled(track_latest)
     folder = cache / 'pi-respack'
     folder.mkdir(parents=True, exist_ok=True)
-    try:
-        latest = engine_release()
-    except Exception as e:
-        latest = None
-        print(f'   the engine repository did not answer: {e}')
-    if latest is None:
-        # the repository did not answer: the cached package goes in (the build does not stop for it)
-        cached = sorted(folder.glob('pi-agent-r*.zip'))
-        if not cached:
-            raise SystemExit('the engine package is missing (the repository did not answer and the cache is empty)')
-        print(f'>> the assistant\'s engine (from the cache: {cached[-1].name})')
-        return cached[-1]
-    tag, name = latest
+    if track_latest:
+        try:
+            latest = engine_release()
+        except Exception as e:
+            raise SystemExit(f'android-apk: latest-engine tracking failed: {e}')
+        if latest is None:
+            raise SystemExit('android-apk: latest-engine tracking found no release asset')
+        tag, name = latest
+    else:
+        tag, name = pinned_engine_release(versions['engine'])
     target = folder / name
     if not target.exists():
         print(f'>> the assistant\'s engine ({name})')
@@ -270,7 +289,97 @@ def engine_package(cache: Path) -> Path:
         with urllib.request.urlopen(req, timeout=300) as r, open(part, 'wb') as f:
             shutil.copyfileobj(r, f, 1 << 20)
         part.replace(target)
+    if not track_latest and versions['engine'].get('archiveSha256') and hashlib.sha256(target.read_bytes()).hexdigest() != versions['engine']['archiveSha256']:
+        raise SystemExit(f'android-apk: pinned engine archive hash mismatch: {target.name}')
     return target
+
+
+def check_engine_compatibility(manifest: dict, archive) -> None:
+    """Fail closed on the RPC, extension, and JSONL contracts consumed by Android."""
+    contract = json.loads(ENGINE_VERSIONS.read_text(encoding='utf-8'))['compatibility']
+    sources = {
+        'PiAgentChat.kt': REPO / 'android/app/src/main/java/com/nx/android/agent/env/PiAgentChat.kt',
+        'PiSessionCatalog.kt': REPO / 'android/app/src/main/java/com/nx/android/agent/env/PiSessionCatalog.kt',
+        'AgentSessionStore.kt': REPO / 'android/app/src/main/java/com/nx/android/agent/runtime/AgentSessionStore.kt',
+    }
+    try:
+        app = sources['PiAgentChat.kt'].read_text(encoding='utf-8')
+        catalog = sources['PiSessionCatalog.kt'].read_text(encoding='utf-8')
+        session = sources['AgentSessionStore.kt'].read_text(encoding='utf-8')
+    except OSError as error:
+        raise EngineCompatibilityError(f'android-apk: engine compatibility check failed: cannot read Android contract source: {error}')
+    for token in list(contract.get('rpcCommands', [])) + list(contract.get('rpcEvents', [])):
+        if f'"{token}"' not in app:
+            raise EngineCompatibilityError(f'android-apk: engine compatibility check failed: app RPC contract lacks {token}')
+    if 'session_info' not in catalog or 'parentSession' not in catalog or '"jsonl"' not in catalog or '".jsonl"' not in session:
+        raise EngineCompatibilityError('android-apk: engine compatibility check failed: Android JSONL session contract changed')
+    try:
+        engine = archive.read('pi')
+    except KeyError:
+        raise EngineCompatibilityError('android-apk: engine compatibility check failed: engine archive lacks pi binary')
+    rpc_engine_tokens = contract.get('rpcEngineTokens')
+    session_engine_tokens = contract.get('sessionEngineTokens')
+    if rpc_engine_tokens is None or session_engine_tokens is None:
+        raise EngineCompatibilityError(
+            'android-apk: engine compatibility check failed: engine-versions.json lacks rpcEngineTokens or sessionEngineTokens')
+    for token in list(rpc_engine_tokens) + list(session_engine_tokens):
+        if token.encode('utf-8') not in engine:
+            raise EngineCompatibilityError(f'android-apk: engine compatibility check failed: engine binary lacks {token}')
+    extensions = manifest.get('extensions', [])
+    required_extensions = list(contract.get('extensions', []))
+    missing = set(required_extensions) - set(extensions)
+    if missing:
+        raise EngineCompatibilityError(f"android-apk: engine compatibility check failed: missing extensions {', '.join(sorted(missing))}")
+    names = set(archive.namelist())
+    for extension in required_extensions:
+        if not any(name.startswith(f'extensions/{extension}/') for name in names):
+            raise EngineCompatibilityError(f'android-apk: engine compatibility check failed: extension files missing: {extension}')
+        if not any(name == f'extensions/{extension}/index.js' for name in names):
+            raise EngineCompatibilityError(f'android-apk: engine compatibility check failed: extension entry point missing: {extension}')
+    for path, tokens in contract.get('extensionTokens', {}).items():
+        if path not in names or not all(token.encode('utf-8') in archive.read(path) for token in tokens):
+            raise EngineCompatibilityError(f'android-apk: engine compatibility check failed: extension contract changed: {path}')
+
+
+def material_files(root: Path, paths: list[str]) -> list[tuple[str, Path]]:
+    """The material files covered by one version, keyed by their repository-relative path."""
+    files = []
+    for rel in paths:
+        path = root / rel
+        if path.is_dir():
+            files.extend((item.relative_to(root).as_posix(), item) for item in path.rglob('*') if item.is_file())
+        elif path.is_file():
+            files.append((rel, path))
+        else:
+            raise SystemExit(f'android-apk: material source is missing: {rel}')
+    return sorted(files, key=lambda item: item[0])
+
+
+def material_digest(root: Path, paths: list[str]) -> str:
+    """SHA-256 over sorted relative paths and file contents, independent for each material set."""
+    digest = hashlib.sha256()
+    for rel, path in material_files(root, paths):
+        digest.update(rel.encode('utf-8'))
+        digest.update(b'\0')
+        digest.update(path.read_bytes())
+        digest.update(b'\0')
+    return digest.hexdigest()
+
+
+def check_material_versions(root: Path | None = None) -> None:
+    """The prompt, Skills and knowledge-base versions are pinned independently in engine-versions.json."""
+    root = root or (REPO / 'android/app/src/main/assets/nx2a')
+    versions = json.loads(ENGINE_VERSIONS.read_text(encoding='utf-8'))
+    for key, label in (('prompts', 'prompts'), ('skills', 'Skills'), ('knowledgeBase', 'knowledge base')):
+        item = versions.get(key)
+        if not isinstance(item, dict) or not item.get('version') or not item.get('paths') or not item.get('sha256'):
+            raise SystemExit(f'android-apk: engine-versions.json lacks a complete {key} version entry')
+        digest = material_digest(root, item['paths'])
+        if digest != item['sha256']:
+            raise SystemExit(
+                f"android-apk: {label} version {item['version']} does not match the staged sources "
+                f"(expected {item['sha256']}, got {digest})")
+        print(f"   {label} {item['version']} ({digest[:16]})")
 
 
 # The app's own version (android/app/build.gradle.kts) and the one an engine package asks for: the shape the
@@ -366,7 +475,7 @@ def patch_engine_subagents(runtime: Path) -> None:
     path.write_text(text, encoding='utf-8')
 
 
-def stage_engine(package: Path, out: Path) -> dict:
+def _stage_engine(package: Path, out: Path, enforce_pin: bool = True, track_latest: bool | None = None) -> dict:
     """The engine out of its package: checked against the package's own manifest, then unpacked where the
     environment's archive takes it (agent/runtime).
 
@@ -391,6 +500,12 @@ def stage_engine(package: Path, out: Path) -> dict:
                 digest.update(chunk)
         if digest.hexdigest() != sha:
             raise SystemExit(f'android-apk: the engine package {package.name} is not the one its manifest describes')
+        check_engine_compatibility(manifest, z)
+        pinned = json.loads(ENGINE_VERSIONS.read_text(encoding='utf-8'))['engine']
+        if enforce_pin and version == pinned['version'] and pinned.get('binarySha256') and sha != pinned['binarySha256']:
+            raise EngineCompatibilityError(f'android-apk: pinned engine binary hash mismatch for {version}')
+        if enforce_pin and not track_latest_enabled(track_latest) and version != pinned['version']:
+            raise EngineCompatibilityError(f'android-apk: pinned engine version mismatch: expected {pinned["version"]}, got {version}')
         mine = app_version()
         need_v, mine_v = parse_version(need), parse_version(mine)
         if need_v and mine_v and need_v > mine_v:
@@ -418,6 +533,29 @@ def stage_engine(package: Path, out: Path) -> dict:
     print(f'   the engine {version} ({package.stat().st_size / 2**20:.1f} MB packed, '
           f'{sum(m.file_size for m in zipfile.ZipFile(package).infolist()) / 2**20:.0f} MB unpacked)')
     return manifest
+
+
+def stage_engine(package: Path, out: Path, track_latest: bool | None = None) -> dict:
+    """Keep the previous cached archive as a build-time fallback if staging the selected one fails."""
+    try:
+        manifest = _stage_engine(package, out, track_latest=track_latest)
+        print(f'   selected engine package staged: {package.name}')
+        return manifest
+    except EngineCompatibilityError:
+        raise
+    except (SystemExit, OSError, ValueError, KeyError) as error:
+        folder = package.parent
+        pinned = json.loads(ENGINE_VERSIONS.read_text(encoding='utf-8'))['engine']
+        previous_version = pinned.get('previousVersion')
+        fallback = folder / f'pi-agent-{previous_version}.zip' if previous_version else None
+        if fallback is None or not fallback.is_file():
+            raise SystemExit(f'android-apk: selected engine failed staging and no previous cached version is available: {error}')
+        print(f'::warning::selected engine {package.name} failed staging; attempting previous cached package {fallback.name}: {error}')
+        manifest = _stage_engine(fallback, out, enforce_pin=False, track_latest=track_latest)
+        if manifest['version'] != previous_version:
+            raise SystemExit(f'android-apk: fallback package {fallback.name} is not the declared previous version {previous_version}')
+        print(f'::warning::build used fallback engine {manifest["version"]} from {fallback.name}')
+        return manifest
 
 
 def dotnet_runtime(cache):
@@ -558,6 +696,7 @@ def main():
     out.mkdir(parents=True)
     shutil.rmtree(apk, ignore_errors=True)
     apk.mkdir(parents=True)
+    check_material_versions()
 
     # the overlay's pixel font (front_android.c asset('font/ui.bin'), upstream pipeline.ui_font_assets): without it
     # the pause menu draws Latin-1 only and the Chinese/Japanese/Korean labels come out as boxes
@@ -642,9 +781,7 @@ def main():
     # it in its own place and the player picks it there.
     driver_archive(cache, apk / 'drivers')
 
-    # The assistant's engine: it travels in the environment, so the player has the assistant without downloading
-    # anything. The newest package the engine repository carries goes in; a package that does not hold up to its
-    # own manifest stops the build here.
+    # The assistant's engine: pinned by engine-versions.json; NX2A_ENGINE_TRACK_LATEST=1 opts into development tracking.
     stage_engine(engine_package(cache), out)
 
     # The game profiles: the app does not carry them (half a gigabyte of shader tables), the player imports a

@@ -1,6 +1,7 @@
 package com.nx.android.domain.environment
 
 import java.io.File
+import org.json.JSONObject
 
 /**
  * The rule of the environment's build.
@@ -11,6 +12,12 @@ import java.io.File
  * It is a rule of its own (no Android in it), so that it can be tested on the JVM: EnvPayloadTest.
  */
 object EnvPayload {
+
+    /** The minimum engine files that make an unpacked assistant package usable. */
+    data class EngineInfo(
+        val name: String,
+        val version: String,
+    )
 
     /**
      * Whether the environment has to be built again.
@@ -46,4 +53,15 @@ object EnvPayload {
      */
     fun roots(rootfs: File, tool: File, agent: File): Map<String, File> =
         mapOf("rootfs" to rootfs, "tool" to tool, "agent" to agent)
+
+    /** Reads the engine identity only when both the program and its version manifest are complete. */
+    fun engineInfo(runtime: File): EngineInfo? = runCatching {
+        val binary = File(runtime, "pi")
+        val manifest = File(runtime, "manifest.json")
+        if (!binary.isFile || !manifest.isFile) return@runCatching null
+        val json = JSONObject(manifest.readText())
+        val version = json.optString("version").trim()
+        if (version.isEmpty()) return@runCatching null
+        EngineInfo(json.optString("name").trim(), version)
+    }.getOrNull()
 }

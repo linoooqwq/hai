@@ -77,8 +77,7 @@ class EngineSubagentPatch(unittest.TestCase):
         self.assertNotIn('params.wait', got)
         self.assertIn('Do not wait for it', got)
 
-    @unittest.skipUnless(engine_package() is not None and shutil.which('node'),
-                         'the engine package is not in the cache (or node is missing)')
+    @unittest.skipUnless(engine_package() is not None, 'the engine package is not in the cache')
     def test_the_patched_file_is_still_a_program(self):
         """The patched file has to parse: a patch that breaks the extension breaks the assistant."""
         work = self.dir / 'real'
@@ -87,6 +86,7 @@ class EngineSubagentPatch(unittest.TestCase):
             with z.open(ENGINE_FILE) as src, (work / ENGINE_FILE).open('wb') as dst:
                 shutil.copyfileobj(src, dst)
         build_assets.patch_engine_subagents(work)
+        self.assertIsNotNone(shutil.which('node'), 'Node is required when the engine package is cached')
         as_module = work / 'index.mjs'   # the file is a module: node checks it as one
         as_module.write_bytes((work / ENGINE_FILE).read_bytes())
         check = subprocess.run(['node', '--check', str(as_module)], capture_output=True, text=True)

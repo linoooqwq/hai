@@ -196,6 +196,12 @@ class Env @Inject constructor(@ApplicationContext private val ctx: Context, priv
         if (want.isEmpty()) return
         checkSpace()
         Log.i(TAG, "the environment is built again: $want")
+        val oldRuntime = File(agent, ".runtime-previous")
+        oldRuntime.deleteRecursively()
+        val hadRuntime = agentRuntime.exists()
+        if (hadRuntime && !agentRuntime.renameTo(oldRuntime)) {
+            throw IOException("The old assistant engine could not be preserved")
+        }
         // The tree has to GO, not just be written over: the port compiles every source it finds (build.py globs
         // dm/android/*.c), so a file the new archive no longer has - a renamed one - would be compiled next to
         // its replacement, and the link would die on duplicate symbols.
@@ -203,27 +209,41 @@ class Env @Inject constructor(@ApplicationContext private val ctx: Context, priv
         // imported profiles, the build products, the assistant's own folder - so a rebuild never takes the
         // assistant's data with it. The engine's own folder (agent/runtime) goes with the environment: it is
         // the environment's part of the assistant.
-        for (dir in EnvPayload.replaced(rootfs, tool, agentRuntime)) dir.deleteRecursively()
-        val bytes = payloadBytes()
-        val total = if (bytes > 0) bytes else 1L
-        ctx.assets.open(PAYLOAD_ASSET).use { raw ->
-            GZIPInputStream(raw).use { gz ->
-                Tar.unpack(gz, EnvPayload.roots(rootfs, tool, agent)) { written ->
-                    onProgress(((written * 100) / total).toInt().coerceIn(0, 99))
+        try {
+            for (dir in listOf(rootfs, tool)) dir.deleteRecursively()
+            val bytes = payloadBytes()
+            val total = if (bytes > 0) bytes else 1L
+            ctx.assets.open(PAYLOAD_ASSET).use { raw ->
+                GZIPInputStream(raw).use { gz ->
+                    Tar.unpack(gz, EnvPayload.roots(rootfs, tool, agent)) { written ->
+                        onProgress(((written * 100) / total).toInt().coerceIn(0, 99))
+                    }
                 }
             }
+            onProgress(99)
+            fixGlobalization()
+            patchInterpreters()
+            check()
+            val engine = EnvPayload.engineInfo(agentRuntime)
+                ?: throw IOException("The environment carries an incomplete assistant engine")
+            Log.i(TAG, "assistant engine ${engine.name.ifEmpty { "pi-agent" }} ${engine.version}")
+            storePayloadStamp(want)
+            // the markers of the old way (one stamp per part of the environment) go: they say nothing anymore
+            for (old in listOf(".nx2a-build", ".nx2a-rootfs-version", ".nx2a-tool", ".nx2a-toolchain", ".nx2a-unpacked")) {
+                File(files, old).delete()
+            }
+            oldRuntime.deleteRecursively()
+            onProgress(100)
+            Log.i(TAG, "the environment is built")
+        } catch (failure: Exception) {
+            // The payload may be large and the engine may be patched after unpacking. Never leave a newer,
+            // half-installed engine selected: restore the last complete one before reporting the failure.
+            agentRuntime.deleteRecursively()
+            if (hadRuntime && !oldRuntime.renameTo(agentRuntime)) {
+                throw IOException("The environment build failed and the old assistant engine could not be restored", failure)
+            }
+            throw failure
         }
-        onProgress(99)
-        fixGlobalization()
-        patchInterpreters()
-        check()
-        storePayloadStamp(want)
-        // the markers of the old way (one stamp per part of the environment) go: they say nothing anymore
-        for (old in listOf(".nx2a-build", ".nx2a-rootfs-version", ".nx2a-tool", ".nx2a-toolchain", ".nx2a-unpacked")) {
-            File(files, old).delete()
-        }
-        onProgress(100)
-        Log.i(TAG, "the environment is built")
     }
 
     /** How much space the environment needs on the phone: the archive's own size, unpacked. */

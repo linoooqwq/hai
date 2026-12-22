@@ -22,7 +22,12 @@
 name: Android app
 
 on:
-  workflow_dispatch:   # a build of the branch, kept as the run's artifact
+  workflow_dispatch:
+    inputs:
+      engine_track_latest:
+        description: Track the newest pi-respack engine release (development only)
+        type: boolean
+        default: false
   push:
     tags: ['v*']      # a tag only: a branch push builds nothing
 
@@ -38,6 +43,9 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.14'   # the Python the build scripts run on
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
@@ -59,7 +67,10 @@ jobs:
             packaging/android-apk/.cache/debs
             packaging/android-apk/.cache/nuget
             packaging/android-apk/.cache/pi-respack
-          key: nx2a-android-payload-v1
+          key: nx2a-android-payload-v2-${{ hashFiles('packaging/android-apk/engine-versions.json') }}
+          restore-keys: |
+            nx2a-android-payload-v2-
+            nx2a-android-payload-v1
       - name: the app's signing key
         run: |
           # A release is signed with the project's own key: it must be the key every earlier build was signed
@@ -92,6 +103,22 @@ jobs:
           bash packaging/android-apk/build_apk.sh release
         env:
           GH_TOKEN: ${{ github.token }}   # the payload release is public
+          NX2A_ENGINE_TRACK_LATEST: ${{ github.event.inputs.engine_track_latest == 'true' && '1' || '0' }}
+      - name: the prepared engine package tests
+        # Asset preparation in the APK build above has fetched the engine package.
+        run: |
+          python - <<'PY'
+          import sys, unittest
+          sys.path.insert(0, 'tests')
+          from test_engine_subagent_patch import EngineSubagentPatch, engine_package
+          if engine_package() is None:
+              raise SystemExit('The engine cache is missing after asset preparation')
+          suite = unittest.TestSuite(EngineSubagentPatch(name) for name in (
+              'test_the_real_engine_file', 'test_the_patched_file_is_still_a_program'))
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful() or result.skipped:
+              raise SystemExit('The prepared engine package tests must pass without skips')
+          PY
       - name: the game profiles package
         # The app does not carry the game profiles (half a gigabyte of shader tables): the player imports a package into
         # their own folder (the environment check has the button). The APK build cuts it beside the assets (the cache) and

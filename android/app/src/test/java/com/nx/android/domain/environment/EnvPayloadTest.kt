@@ -80,6 +80,32 @@ class EnvPayloadTest {
         assertEquals(agent, roots["agent"])
     }
 
+    @Test
+    fun anEngineWithoutItsManifestIsNotInstalled() {
+        val dir = Files.createTempDirectory("nx2a-engine").toFile()
+        File(dir, "pi").writeText("engine")
+
+        assertEquals(null, EnvPayload.engineInfo(dir))
+    }
+
+    @Test
+    fun theEngineIdentityComesFromItsManifest() {
+        val dir = Files.createTempDirectory("nx2a-engine").toFile()
+        File(dir, "pi").writeText("engine")
+        File(dir, "manifest.json").writeText("""{"name":"pi-agent","version":"r1.6.0-4"}""")
+
+        assertEquals(EnvPayload.EngineInfo("pi-agent", "r1.6.0-4"), EnvPayload.engineInfo(dir))
+    }
+
+    @Test
+    fun aManifestWithoutAVersionIsNotInstalled() {
+        val dir = Files.createTempDirectory("nx2a-engine").toFile()
+        File(dir, "pi").writeText("engine")
+        File(dir, "manifest.json").writeText("""{"name":"pi-agent"}""")
+
+        assertEquals(null, EnvPayload.engineInfo(dir))
+    }
+
     /**
      * The rebuild as it happens: the engine is the new one, the assistant's own data is still there.
      */

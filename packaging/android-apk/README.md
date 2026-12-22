@@ -38,6 +38,25 @@ The whole environment travels in **one gzip tar** in the APK's assets:
 | `assets/profiles.json` | the manifest of the game profiles — the profiles themselves are a separate artifact the player imports |
 | `assets/drivers/` | the Vulkan driver (Turnip) |
 
+The archive's `agent/runtime/manifest.json` is the engine's identity. It must carry a non-empty
+`version` alongside the `pi` binary. The app treats an engine without both files as incomplete;
+when an environment update is unpacked, it keeps the previous complete engine until the new
+engine has been validated and its interpreter patched, then commits the replacement. A failed
+environment rebuild restores that previous engine, while the assistant's models and conversations
+remain outside the runtime directory.
+
+`engine-versions.json` is the build-time source of truth. It pins the engine version (`r1.6.0-4`,
+release tag `v1.6.0-4`), the previous cached version used for build-time fallback, and independent
+versions and SHA-256 digests for prompts (`AGENTS.md`, `gamespec.md`), Skills and the knowledge
+base. The normal build uses the pinned package and validates its manifest, compatibility contract,
+extension patch and staged files. A development build can opt into tracking the latest pi-respack
+release with `NX2A_ENGINE_TRACK_LATEST=1` or the workflow's `engine_track_latest` input; it still
+has to pass the same compatibility checks. If staging the selected package fails, the build tries
+the declared `previousVersion` already present in the cache and reports a warning; compatibility
+failures stop the build instead of falling back. Runtime rollback on the phone remains a separate
+mechanism in `Env.kt`. The pi-respack cache keeps prior `pi-agent-r*.zip` archives instead of pruning
+them, so the declared previous package stays available when a newer package fails staging.
+
 The permissions travel with the tar, so there is no separate modes table.
 
 At the app's start the stamp decides: when it differs from the one the phone's environment was built with, the

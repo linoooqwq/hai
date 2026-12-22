@@ -1,0 +1,50 @@
+{
+  "engine": {
+    "version": "r1.6.0-4",
+    "tag": "v1.6.0-4",
+    "previousVersion": "r1.6.0-3",
+    "archiveSha256": "31a7270a2b644e1350a58d70c02870c44cf38c80101ba9afef80d986d982137a",
+    "binarySha256": "dc7754a8f88a8fb7fe2bc97f67337f4870c6f760d7d6b0891e36bdde054b6d74",
+    "minAppVersion": "0.3.0-alpha15",
+    "verified": {
+      "date": "2026-12-22",
+      "archive": "pi-agent-r1.6.0-4.zip",
+      "archiveBytes": 56542532,
+      "manifest": "version r1.6.0-4, minAppVersion 0.3.0-alpha15, binary sha256 matches, extensions pi-subagents and nx2a-subagent-records",
+      "subagentPatch": "applies once to extensions/pi-subagents/dist/index.js; patched file passes node --check",
+      "rpc": "PiAgentChat.kt RPC commands/events and pi binary RPC tokens verified",
+      "extensions": "pi-subagents and nx2a-subagent-records entry points and markers verified",
+      "sessions": "JSONL sessions under ~/.pi/agent/sessions: session_info, parentSession, sessionFile, sessionName, assistantMessageEvent, text_delta, thinking_delta, cacheRead, type: toolCall verified in pi"
+    }
+  },
+  "prompts": {
+    "version": "nx2a-agent-prompts-v1",
+    "paths": ["AGENTS.md", "agent/dot-pi/agent/agents/gamespec.md"],
+    "sha256": "dded44a3738ec675d7f6baf7980a4e96310530f88ee607c7adec76c25d7f7f72"
+  },
+  "skills": {
+    "version": "nx2a-agent-skills-v1",
+    "paths": ["agent/dot-agents/skills"],
+    "sha256": "20bd60614290ec2c6fb0ccc7d3e6ea12ec4074539f39030ec98b0cd7ffe68796"
+  },
+  "knowledgeBase": {
+    "version": "nx2a-agent-knowledge-v1",
+    "paths": ["agent/workspace/knowledge"],
+    "sha256": "d4175285b0bd381f9073e16d3a3d38225ce4269a42bad7602c52df50ef1eb21a"
+  },
+  "compatibility": {
+    "protocolVersion": null,
+    "protocolVersionNote": "pi --mode rpc and PiAgentChat.kt expose no explicit protocol version; compatibility is checked by the concrete RPC command/event, JSONL session and extension contract below.",
+    "rpcCommands": ["abort", "clear_queue", "get_messages", "get_session_stats", "get_state", "new_session", "prompt", "set_session_name", "switch_session"],
+    "rpcEvents": ["agent_settled", "message_end", "message_update", "tool_execution_end", "tool_execution_start", "turn_end"],
+    "rpcEngineTokens": ["new_session", "switch_session", "get_state", "get_session_stats", "get_messages", "set_session_name", "abort", "clear_queue", "message_update", "tool_execution_start", "tool_execution_end", "message_end", "turn_end", "agent_settled", "type: \"prompt\""],
+    "sessionEngineTokens": ["session_info", "parentSession", "sessionFile", "sessionName", "assistantMessageEvent", "text_delta", "thinking_delta", "cacheRead", ".jsonl", "type: \"toolCall\""],
+    "extensions": ["pi-subagents", "nx2a-subagent-records"],
+    "extensionTokens": {
+      "extensions/pi-subagents/dist/index.js": ["get_subagent_result", "Use wait: true", "subagent-notification"],
+      "extensions/pi-subagents/dist/agent-record-entry.js": ["subagents:record"],
+      "extensions/nx2a-subagent-records/index.js": ["subagents:record", "session_start"]
+    },
+    "sessionFormat": "pi JSONL (.jsonl) under ~/.pi/agent/sessions; checks session_info, parentSession, sessionFile, sessionName, assistantMessageEvent, text_delta, thinking_delta, cacheRead and type: toolCall"
+  }
+}
