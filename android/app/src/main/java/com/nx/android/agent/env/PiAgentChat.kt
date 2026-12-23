@@ -20,6 +20,7 @@ import com.nx.android.agent.runtime.AgentSessionStore
 import com.nx.android.agent.runtime.AgentSettingsStore
 import com.nx.android.agent.runtime.AgentTaskStore
 import com.nx.android.agent.runtime.AgentTaskTurn
+import com.nx.android.appstate.PageStateStore
 import com.nx.android.agent.runtime.AgentWorkspace
 import com.nx.android.agent.runtime.VerificationEvidence
 import com.nx.android.agent.runtime.composeTurn
@@ -69,6 +70,7 @@ class PiAgentChat @Inject constructor(
     private val catalog: PiSessionCatalog,
     private val engine: AgentEngineStore,
     private val library: LibraryState,
+    private val pageState: PageStateStore,
 ) : AgentChat {
 
     private companion object {
@@ -329,7 +331,7 @@ class PiAgentChat @Inject constructor(
         }
     }
 
-    override suspend fun send(userText: String): Flow<AgentEvent> = channelFlow {
+    override suspend fun send(userText: String, taskId: String?): Flow<AgentEvent> = channelFlow {
         val config = settings.config
         if (!config.configured) { send(AgentEvent.Failed(AgentFailure.NO_KEY)); return@channelFlow }
 
@@ -373,7 +375,27 @@ class PiAgentChat @Inject constructor(
 
         val taskRoot = runCatching { guest.guestEnv()["NX2A_REPO"] }
             .getOrNull()?.takeIf { it.isNotBlank() }?.let { File(it) } ?: workspace.root
-        val task = AgentTaskTurn(AgentTaskStore(workspace.root, taskRoot), userText, System.currentTimeMillis())
+        val selected = pageState.current()
+        val task = withContext(Dispatchers.IO) {
+            val store = AgentTaskStore(workspace.root, taskRoot)
+            val now = System.currentTimeMillis()
+            val resolvedTaskId = taskId ?: runCatching {
+                store.list().firstOrNull { candidate ->
+                    val titleMatches = selected.titleId.isBlank() ||
+                        candidate.titleId.equals(selected.titleId, ignoreCase = true)
+                    titleMatches && AgentTaskTurn.canResume(store, candidate.id, now)
+                }?.id
+            }.getOrNull()
+            if (resolvedTaskId != null && resolvedTaskId != taskId) {
+                Log.d(TAG, "continuing recent task $resolvedTaskId")
+            }
+            AgentTaskTurn(store, userText, now, selected.titleId, selected.name, resolvedTaskId)
+        }
+        if (!task.canStart(System.currentTimeMillis())) {
+            withContext(Dispatchers.IO) { task.stopForBudget(System.currentTimeMillis()) }
+            send(AgentEvent.Failed(AgentFailure.BUDGET))
+            return@channelFlow
+        }
         val turn = TurnState()
         synchronized(routeLock) {
             // 这一轮排在第几个引擎轮次：引擎正忙着就排它后面，空着就是下一个
@@ -381,6 +403,8 @@ class PiAgentChat @Inject constructor(
             activeTurn = turn
         }
         var died = false
+        var stoppedByTask = false
+        var stopFailure: AgentFailure? = null
         try {
             withContext(Dispatchers.IO) {
                 writeCommand(
@@ -393,11 +417,19 @@ class PiAgentChat @Inject constructor(
             for (ev in turn.events) {
                 when (ev) {
                     is EngineEvent.For -> {
-                        if (!task.observe(ev.event, System.currentTimeMillis())) {
-                            task.stopped(System.currentTimeMillis())
-                            abort()
+                        if (stoppedByTask) continue
+                        val event = ev.event
+                        val allowed = withContext(Dispatchers.IO) {
+                            task.observe(event, System.currentTimeMillis())
                         }
-                        send(ev.event)
+                        if (!allowed) {
+                            stoppedByTask = true
+                            stopFailure = task.failureCode ?: AgentFailure.TASK_STOPPED
+                            if (event is AgentEvent.ToolFinished) send(event)
+                            abort()
+                            continue
+                        }
+                        send(event)
                     }
                     is EngineEvent.Settled -> break
                 }
@@ -410,16 +442,19 @@ class PiAgentChat @Inject constructor(
             if (!turn.settled && turn.answer.isEmpty()) {
                 // the process died mid-turn: the next turn respawns it
                 kill()
-                send(AgentEvent.Failed(AgentFailure.LOOP_ERROR))
+                if (!stoppedByTask) send(AgentEvent.Failed(AgentFailure.LOOP_ERROR))
                 died = true
             }
         } finally {
-            if (!turn.settled) task.stopped(System.currentTimeMillis())
+            if (!turn.settled && !stoppedByTask) task.stopped(System.currentTimeMillis())
             synchronized(routeLock) {
                 if (activeTurn === turn) activeTurn = null
             }
         }
-        if (died) return@channelFlow
+        if (died) {
+            if (stoppedByTask) send(AgentEvent.Failed(stopFailure ?: AgentFailure.TASK_STOPPED))
+            return@channelFlow
+        }
 
         sessionTokens = maxOf(sessionTokens, turn.ledger.context)
         workspace.saveTaskSummaryIfNeeded(
@@ -453,13 +488,21 @@ class PiAgentChat @Inject constructor(
         }
         val finishedAt = System.currentTimeMillis()
         val done = AgentEvent.TurnDone(turn.answer.toString().trim(), turn.ledger.tokens)
-        val allowedByTokens = task.observe(done, finishedAt)
-        val allowedByCost = task.reportCost(reportedCostUsd, finishedAt)
-        if (!allowedByTokens || !allowedByCost) {
-            task.stopped(finishedAt)
-            abort()
+        if (stoppedByTask) {
+            withContext(Dispatchers.IO) {
+                task.observe(done, finishedAt)
+                task.reportCost(reportedCostUsd, finishedAt)
+            }
+            send(done)
+            send(AgentEvent.Failed(stopFailure ?: AgentFailure.TASK_STOPPED))
+            return@channelFlow
         }
+        val allowedByTokens = withContext(Dispatchers.IO) { task.observe(done, finishedAt) }
+        val allowedByCost = withContext(Dispatchers.IO) { task.reportCost(reportedCostUsd, finishedAt) }
         send(done)
+        if (!allowedByTokens || !allowedByCost) {
+            send(AgentEvent.Failed(AgentFailure.BUDGET))
+        }
     }
 
     /**
@@ -706,7 +749,7 @@ class PiAgentChat @Inject constructor(
             "tool_execution_start" -> {
                 p.turnStart = true
                 val name = obj.optString("toolName")
-                val args = obj.optJSONObject("args")
+                val args = toolArguments(obj)
                 val toolCallId = obj.optString("toolCallId")
                 val call = AgentSubagentCallParser.of(name, args, toolCallId)
                 p.events.add(
@@ -717,7 +760,7 @@ class PiAgentChat @Inject constructor(
                             argsSummary = if (call != null) {
                                 call.description.ifBlank { call.type }
                             } else {
-                                args?.toString()?.take(60) ?: ""
+                                args?.toString()?.take(60) ?: obj.optString("args").take(60)
                             },
                             state = AgentToolState.RUNNING,
                             subagent = call,
@@ -771,6 +814,16 @@ class PiAgentChat @Inject constructor(
             "agent_settled" -> p.settled = true
         }
         return p
+    }
+
+    /**
+     * The arguments of a tool event: pi sends a JSON object, but accept a JSON string too so the
+     * task budget/shell parsing sees the same shape either way.
+     */
+    private fun toolArguments(obj: JSONObject): JSONObject? = when (val raw = obj.opt("args")) {
+        is JSONObject -> raw
+        is String -> runCatching { JSONObject(raw) }.getOrNull()
+        else -> null
     }
 
     /**

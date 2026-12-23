@@ -1012,6 +1012,7 @@ def memory_layer_files(workspace: Path, layer: str, title_id: str = "",
             exact = directory / f"{_safe_name(fault)}.md"
             if exact.is_file():
                 return [exact]
+            return []
         return sorted(directory.glob("*.md")) if directory.is_dir() else []
     if layer == "temporary":
         return [root / "temporary.md", workspace / "TASK_SUMMARY.md"]
@@ -1031,11 +1032,14 @@ def load_context(workspace: Path, layers: list[str] | tuple[str, ...] = ("global
                 continue
             try:
                 text = path.read_text(encoding="utf-8").strip()
-            except OSError:
+            except (OSError, UnicodeDecodeError):
                 continue
             if not text:
                 continue
-            block = f"[{layer}]\n{text}"[:remaining]
+            prefix = f"[{layer}]\n"
+            if remaining <= len(prefix):
+                continue
+            block = prefix + text[:remaining - len(prefix)]
             blocks.append(block)
             remaining -= len(block) + 1
     return "\n".join(blocks)

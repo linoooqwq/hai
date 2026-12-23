@@ -102,6 +102,33 @@ class LogTriage(unittest.TestCase):
         self.assertLessEqual(len(result.stdout), 301)
         self.assertIn('CRASH', result.stdout)
 
+    def test_text_triage_reports_full_counts_when_entries_are_truncated(self):
+        folder = Path(tempfile.mkdtemp(prefix='nx2a_log_counts_'))
+        (folder / 'log.txt').write_text('\n'.join(['CRASH boom'] * 25 + ['[RED] bad'] * 25))
+        result = run('log_triage.py', '--port', folder)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('25 crash line(s), 25 [RED] line(s)', result.stdout)
+        self.assertIn('showing latest 20', result.stdout)
+
+    def test_summary_json_is_compact_and_reports_full_counts(self):
+        folder = Path(tempfile.mkdtemp(prefix='nx2a_log_summary_json_'))
+        (folder / 'log.txt').write_text('\n'.join(['CRASH boom'] * 22 + ['[RED] bad'] * 23 + ['error bad'] * 24))
+        result = run('log_triage.py', '--port', folder, '--summary', '--json')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = json.loads(result.stdout)
+        self.assertEqual(set(out), {'verdict', 'context'})
+        full = run('log_triage.py', '--port', folder, '--json')
+        log = json.loads(full.stdout)['logs'][0]
+        self.assertEqual((22, 23, 24), (log['crash_count'], log['red_count'], log['error_count']))
+        self.assertTrue(log['entries_truncated'])
+
+    def test_scan_can_return_full_lists_when_requested(self):
+        module = importlib.util.spec_from_file_location('log_triage_test', TOOLS / 'log_triage.py')
+        triage = importlib.util.module_from_spec(module)
+        module.loader.exec_module(triage)
+        crashes, reds, errors = triage.scan(['CRASH x'] * 21 + ['[RED] y'] * 22 + ['error z'] * 23, limit=None)
+        self.assertEqual((21, 22, 23), (len(crashes), len(reds), len(errors)))
+
     def test_a_missing_pack_is_an_error(self):
         result = run('log_triage.py', '--port', '/nonexistent/pack')
         self.assertEqual(result.returncode, 2)
@@ -466,6 +493,23 @@ class MemorySearch(unittest.TestCase):
         summary = module.task_summary('# task\nnoise\n[tool]\nlast')
         self.assertIn('# task', summary)
         self.assertIn('[tool]', summary)
+        self.assertLessEqual(len(module.load_context(workspace, ['global'], max_chars=4)), 4)
+        (workspace / 'memory' / 'fault').mkdir()
+        (workspace / 'memory' / 'fault' / 'one.md').write_text('one')
+        (workspace / 'memory' / 'fault' / 'two.md').write_text('two')
+        self.assertEqual('', module.load_context(workspace, ['fault'], fault='missing'))
+        self.assertEqual('one', module._safe_name('one'))
+        self.assertLessEqual(len(module._safe_name('x' * 200)), 120)
+
+    def test_load_context_skips_invalid_utf8_and_preserves_layer_boundary(self):
+        module = self.load_tool()
+        workspace = Path(tempfile.mkdtemp(prefix='nx2a_layers_utf8_'))
+        (workspace / 'MEMORY.md').write_bytes(b'valid')
+        (workspace / 'memory').mkdir()
+        (workspace / 'memory' / 'device.md').write_bytes(b'\xff\xfe')
+        result = module.load_context(workspace, ['global', 'device'], max_chars=20)
+        self.assertIn('[global]', result)
+        self.assertNotIn('[dev', result)
 
     DOC = """# A document
 

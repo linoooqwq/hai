@@ -32,6 +32,15 @@ class AgentContextTest {
     }
 
     @Test
+    fun `truncates context layers at the exact character boundary`() {
+        val root = folder.newFolder("bounded")
+        val global = File(root, "global.md").apply { writeText("0123456789") }
+        val result = AgentContext.boundedLayers(listOf(AgentMemoryLayer.GLOBAL to global), 5)
+        assertEquals(5, result.length)
+        assertTrue(result.startsWith("[glob"))
+    }
+
+    @Test
     fun `selects device and fault context from symptoms`() {
         assertTrue(AgentContext.needsDevice("check the Vulkan driver"))
         assertTrue(AgentContext.needsFault("the game crashed after the intro"))

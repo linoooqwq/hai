@@ -1,6 +1,7 @@
 package com.nx.android.agent.runtime
 
 import com.nx.android.agent.AgentEvent
+import com.nx.android.agent.AgentFailure
 import com.nx.android.agent.AgentToolCard
 import com.nx.android.agent.AgentToolState
 import java.io.File
@@ -18,6 +19,68 @@ class AgentTaskRollbackTest {
 
     private fun toolStarted(id: String, name: String, args: JSONObject? = null, summary: String = "") =
         AgentEvent.ToolStarted(AgentToolCard(id, name, summary, AgentToolState.RUNNING), args)
+
+    @Test
+    fun `successful edit records changed path and restore removes it`() {
+        val root = Files.createTempDirectory("task-restore-e2e").toFile()
+        try {
+            val source = sourceRoot(root)
+            val file = source.resolve("profile.txt").also { it.writeText("before") }
+            val store = AgentTaskStore(workspace(root), source)
+            val task = AgentTaskTurn(store, "repair", 1000)
+            assertTrue(task.observe(toolStarted("edit", "edit", JSONObject().put("path", "profile.txt")), 1001))
+            file.writeText("after")
+            assertTrue(task.observe(AgentEvent.ToolFinished("edit", AgentToolState.DONE, "ok"), 1002))
+            val state = store.read(task.id)
+            assertEquals("profile.txt", state.getJSONArray("changedPaths").getJSONObject(0).getString("path"))
+            // Tool-start snapshots are marked non-pre-edit; mark this one as a genuine pre-edit
+            // capture to exercise the restore path itself.
+            state.getJSONObject("originals").getJSONObject("profile.txt").put("preEdit", true)
+            assertTrue(store.restore(task.id, "profile.txt", AgentTaskStore.hash("after".toByteArray()), state))
+            assertEquals("before", file.readText())
+
+            file.writeText("external")
+            val conflict = store.read(task.id)
+            conflict.getJSONArray("changedPaths").put(JSONObject().put("path", "profile.txt")
+                .put("sha256", AgentTaskStore.hash("after".toByteArray())))
+            assertFalse(store.restore(task.id, "profile.txt", AgentTaskStore.hash("after".toByteArray()), conflict))
+            assertEquals("external", file.readText())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `task original restore chain restores edits and refuses external changes`() {
+        val root = Files.createTempDirectory("task-original-chain").toFile()
+        try {
+            val source = sourceRoot(root)
+            val file = source.resolve("profile.txt").also { it.writeText("original") }
+            val store = AgentTaskStore(workspace(root), source)
+            val task = AgentTaskTurn(store, "repair", 1000)
+            assertTrue(task.observe(toolStarted("edit", "edit", JSONObject().put("path", "profile.txt")), 1001))
+            file.writeText("edited")
+            assertTrue(task.observe(AgentEvent.ToolFinished("edit", AgentToolState.DONE, "ok"), 1002))
+            val state = store.read(task.id)
+            val entry = state.getJSONArray("changedPaths").getJSONObject(0)
+            state.getJSONObject("originals").getJSONObject("profile.txt").put("preEdit", true)
+            assertTrue(store.restore(task.id, entry.getString("path"), entry.getString("sha256"), state))
+            assertEquals("original", file.readText())
+
+            file.writeText("edited again")
+            val fresh = AgentTaskTurn(store, "continue", 2000, taskId = task.id)
+            assertTrue(fresh.observe(toolStarted("edit-2", "edit", JSONObject().put("path", "profile.txt")), 2001))
+            file.writeText("new task edit")
+            assertTrue(fresh.observe(AgentEvent.ToolFinished("edit-2", AgentToolState.DONE, "ok"), 2002))
+            val updated = store.read(task.id)
+            val latest = updated.getJSONArray("changedPaths").getJSONObject(0)
+            file.writeText("outside")
+            assertFalse(store.restore(task.id, latest.getString("path"), latest.getString("sha256"), updated))
+            assertEquals("outside", file.readText())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 
     @Test
     fun `pre-attempt snapshots restore only the failed attempt`() {
@@ -133,11 +196,43 @@ class AgentTaskRollbackTest {
             assertTrue(state.getString("stopReason").contains("restored"))
             val failure = state.getJSONArray("buildFailures").getJSONObject(0)
             assertEquals(diagnostic, failure.getString("diagnostic"))
-            assertFalse(failure.getBoolean("diagnosticComplete"))
-            assertEquals("restored", state.getJSONObject("attempts").getJSONObject("1").getString("status"))
+            assertTrue(failure.getBoolean("diagnosticComplete"))
+            val attempt = state.getJSONObject("attempts").getJSONObject("1")
+            assertEquals("restored", attempt.getString("status"))
+            assertFalse(attempt.has("diagnostic"))
+            assertEquals(0, attempt.getInt("failureIndex"))
+            assertTrue(attempt.getBoolean("diagnosticComplete"))
             val recovery = state.getJSONArray("recoverySnapshots").getJSONObject(0)
             val failed = workspace(root).resolve("tasks/${task.id}/recovery/${recovery.getString("file")}")
             assertEquals("after", failed.readText())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `shell multi-file edits are restored when the following build fails`() {
+        val root = Files.createTempDirectory("shell-multi-rollback").toFile()
+        try {
+            val source = sourceRoot(root)
+            val src = source.resolve("src.txt").also { it.writeText("source") }
+            val dest = source.resolve("dest.txt").also { it.writeText("old-dest") }
+            val profile = source.resolve("profile.txt").also { it.writeText("before") }
+            val store = AgentTaskStore(workspace(root), source)
+            val task = AgentTaskTurn(store, "repair", 1000)
+            val command = "cp src.txt dest.txt && sed -i.bak 's/a/b/' profile.txt"
+            assertTrue(task.observe(toolStarted("shell", "bash",
+                JSONObject().put("command", command)), 1001))
+            dest.writeText(src.readText())
+            profile.writeText("after")
+            assertTrue(task.observe(AgentEvent.ToolFinished("shell", AgentToolState.DONE, "ok"), 1002))
+            assertTrue(task.observe(toolStarted("build", "bash",
+                JSONObject().put("command", "python3 -m porter host")), 1003))
+            assertFalse(task.observe(AgentEvent.ToolFinished("build", AgentToolState.FAILED, "boom"), 1004))
+            assertEquals("old-dest", dest.readText())
+            assertEquals("before", profile.readText())
+            val state = store.read(task.id)
+            assertEquals("restored", state.getJSONObject("attempts").getJSONObject("1").getString("status"))
         } finally {
             root.deleteRecursively()
         }
@@ -186,6 +281,7 @@ class AgentTaskRollbackTest {
             assertTrue(task.reportCost(null, 1003))
             assertTrue(store.read(task.id).isNull("reportedCostUsd"))
             assertFalse(task.reportCost(2.0, 1004))
+            assertEquals(AgentFailure.BUDGET, task.failureCode)
             assertEquals(2.0, store.read(task.id).getDouble("reportedCostUsd"), 0.0)
 
             val compileTask = AgentTaskTurn(store, "repair", 2000)
@@ -205,7 +301,75 @@ class AgentTaskRollbackTest {
                 JSONObject().put("command", "python3 -m porter host")), 2040))
             val finalState = store.read(compileTask.id)
             assertEquals(3, finalState.getInt("compileAttempts"))
-            assertTrue(finalState.getString("stopReason").contains("Compile attempt budget"))
+            assertTrue(finalState.getString("stopReason").contains("budget"))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `tool-start snapshot is marked non-pre-edit and restore refuses it`() {
+        val root = Files.createTempDirectory("task-pre-edit").toFile()
+        try {
+            val source = sourceRoot(root)
+            val file = source.resolve("profile.txt").also { it.writeText("before") }
+            val store = AgentTaskStore(workspace(root), source)
+            val task = AgentTaskTurn(store, "repair", 1000)
+            assertTrue(task.observe(toolStarted("edit", "edit", JSONObject().put("path", "profile.txt")), 1001))
+            file.writeText("after")
+            assertTrue(task.observe(AgentEvent.ToolFinished("edit", AgentToolState.DONE, "ok"), 1002))
+            val state = store.read(task.id)
+            val original = state.getJSONObject("originals").getJSONObject("profile.txt")
+            assertFalse(original.getBoolean("preEdit"))
+            assertEquals("tool-started", original.getString("capture"))
+            assertFalse(store.restore(task.id, "profile.txt", AgentTaskStore.hash("after".toByteArray()), state))
+            assertEquals("after", file.readText())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `make install and clean failures do not roll back or stop the turn`() {
+        val root = Files.createTempDirectory("make-non-build").toFile()
+        try {
+            val source = sourceRoot(root)
+            val file = source.resolve("engine.c").also { it.writeText("before") }
+            val store = AgentTaskStore(workspace(root), source)
+            val task = AgentTaskTurn(store, "repair", 1000)
+            assertTrue(task.observe(toolStarted("edit", "edit", JSONObject().put("path", "engine.c")), 1001))
+            file.writeText("after")
+            assertTrue(task.observe(AgentEvent.ToolFinished("edit", AgentToolState.DONE, "ok"), 1002))
+            listOf("make install", "make clean", "make -C build clean").forEachIndexed { index, command ->
+                val id = "make-$index"
+                assertTrue(task.observe(toolStarted(id, "bash", JSONObject().put("command", command)), 1010L + index))
+                assertTrue(task.observe(AgentEvent.ToolFinished(id, AgentToolState.FAILED, "permission denied"), 1020L + index))
+            }
+            val state = store.read(task.id)
+            assertEquals(0, state.getInt("compileAttempts"))
+            assertEquals("after", file.readText())
+            assertEquals(0, state.getJSONArray("buildFailures").length())
+            assertFalse(state.has("stopReason"))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `compile failure reports a build failure code`() {
+        val root = Files.createTempDirectory("compile-failure-code").toFile()
+        try {
+            val source = sourceRoot(root)
+            val file = source.resolve("engine.c").also { it.writeText("before") }
+            val store = AgentTaskStore(workspace(root), source)
+            val task = AgentTaskTurn(store, "repair", 1000)
+            assertTrue(task.observe(toolStarted("edit", "edit", JSONObject().put("path", "engine.c")), 1001))
+            file.writeText("after")
+            assertTrue(task.observe(AgentEvent.ToolFinished("edit", AgentToolState.DONE, "ok"), 1002))
+            assertTrue(task.observe(toolStarted("build", "bash",
+                JSONObject().put("command", "python3 -m porter host")), 1003))
+            assertFalse(task.observe(AgentEvent.ToolFinished("build", AgentToolState.FAILED, "boom"), 1004))
+            assertEquals(AgentFailure.BUILD_FAILED, task.failureCode)
         } finally {
             root.deleteRecursively()
         }

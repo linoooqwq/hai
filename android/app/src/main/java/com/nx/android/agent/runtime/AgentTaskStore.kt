@@ -101,7 +101,9 @@ class AgentTaskStore(private val workspace: File, private val sourceRoot: File) 
                 val entry = changed.opt(index)
                 val path = if (entry is JSONObject) entry.optString("path") else entry?.toString().orEmpty()
                 val expected = if (entry is JSONObject) entry.optString("sha256") else ""
-                if (path.isBlank() || expected.isBlank() || !matches(path, expected)) {
+                val exists = if (entry is JSONObject) entry.optBoolean("exists", true) else true
+                if (path.isBlank() || (exists && (expected.isBlank() || !matches(path, expected))) ||
+                    (!exists && runCatching { source(path).exists() }.getOrDefault(true))) {
                     conflicts += "Changed file conflicts: ${path.ifBlank { "unknown" }}"
                 }
             }
@@ -115,11 +117,25 @@ class AgentTaskStore(private val workspace: File, private val sourceRoot: File) 
             for (index in 0 until steps.length()) {
                 val step = steps.optJSONObject(index) ?: continue
                 if (step.optString("status") in setOf("done", "skipped") &&
-                    !step.optBoolean("verified", false) && !hasEvidenceForStep(state, step)
-                ) reanalyze += index + 1
+                    !hasEvidenceForStep(state, step)) reanalyze += index + 1
             }
         }
         return AgentTaskResumeCheck(conflicts.isEmpty(), conflicts, reanalyze)
+    }
+
+    fun prepareResume(id: String, titleId: String? = null): AgentTaskResumeCheck {
+        val check = resumeCheck(id, titleId = titleId)
+        if (!check.canContinue || check.reanalyzeSteps.isEmpty()) return check
+        val state = read(id)
+        val steps = state.optJSONArray("steps") ?: return check
+        for (number in check.reanalyzeSteps) {
+            val step = steps.getJSONObject(number - 1)
+            if (step.optString("status") != "pending") step.put("previousStatus", step.optString("status"))
+            step.put("status", "pending").put("verified", false)
+        }
+        state.put("updatedAtMillis", System.currentTimeMillis())
+        write(id, state)
+        return check
     }
 
     fun write(id: String, state: JSONObject) {
@@ -134,19 +150,27 @@ class AgentTaskStore(private val workspace: File, private val sourceRoot: File) 
         }
     }
 
-    fun snapshot(id: String, path: String, state: JSONObject) {
+    fun snapshot(id: String, path: String, state: JSONObject, preEdit: Boolean = false) {
         val normalized = normalizeSourcePath(path)
         validateWritablePath(normalized)
         val file = source(normalized)
-        require(file.isFile)
         val originals = state.optJSONObject("originals") ?: JSONObject().also { state.put("originals", it) }
         require(!originals.has(normalized))
+        val entry = JSONObject()
+            .put("preEdit", preEdit)
+            .put("capture", if (preEdit) "pre-edit" else "tool-started")
+        if (!file.exists()) {
+            originals.put(normalized, entry.put("existed", false).put("size", 0).put("sha256", ""))
+            write(id, state)
+            return
+        }
+        require(file.isFile)
         val bytes = file.readBytes()
         val backup = File(taskDir(id), "original/${hash(normalized.toByteArray())}")
         check(backup.parentFile?.isDirectory == true || backup.parentFile?.mkdirs() == true)
         check(!backup.exists())
         writeAtomic(backup, bytes)
-        originals.put(normalized, JSONObject().put("backup", backup.name).put("size", bytes.size).put("sha256", hash(bytes)))
+        originals.put(normalized, entry.put("backup", backup.name).put("size", bytes.size).put("sha256", hash(bytes)))
         write(id, state)
     }
 
@@ -154,6 +178,7 @@ class AgentTaskStore(private val workspace: File, private val sourceRoot: File) 
         val normalized = runCatching { normalizeSourcePath(path) }.getOrNull() ?: path
         val originals = state.optJSONObject("originals") ?: return false
         val entry = originals.optJSONObject(path) ?: originals.optJSONObject(normalized) ?: return false
+        if (!entry.optBoolean("existed", true)) return true
         val name = entry.optString("backup")
         if (!name.matches(Regex("[0-9a-f]{64}"))) return false
         val backup = File(taskDir(id), "original/$name")
@@ -166,6 +191,31 @@ class AgentTaskStore(private val workspace: File, private val sourceRoot: File) 
         file.isFile && hash(file.readBytes()) == expectedHash
     }.getOrDefault(false)
 
+    fun currentHash(path: String): String? = runCatching {
+        val file = source(path)
+        if (file.isFile) hash(file.readBytes()) else null
+    }.getOrNull()
+
+    fun isExistingDirectory(path: String): Boolean = runCatching { source(path).isDirectory }.getOrDefault(false)
+
+    fun readSourceText(path: String): String? = runCatching {
+        val file = source(path)
+        if (!file.isFile || file.length() > 2_000_000L) null else file.readText()
+    }.getOrNull()
+
+    fun recordChangedPath(id: String, path: String, state: JSONObject) {
+        val normalized = normalizeSourcePath(path)
+        val file = source(normalized)
+        val exists = file.isFile
+        val digest = if (exists) hash(file.readBytes()) else ""
+        val changed = state.optJSONArray("changedPaths") ?: JSONArray().also { state.put("changedPaths", it) }
+        for (index in changed.length() - 1 downTo 0) {
+            if (changed.optJSONObject(index)?.optString("path") == normalized) changed.remove(index)
+        }
+        changed.put(JSONObject().put("path", normalized).put("sha256", digest).put("exists", exists))
+        write(id, state.put("updatedAtMillis", System.currentTimeMillis()))
+    }
+
     fun restore(id: String, path: String, expectedCurrentHash: String, state: JSONObject): Boolean {
         val normalized = runCatching { normalizeSourcePath(path) }.getOrNull() ?: return false
         val file = runCatching { source(normalized) }.getOrNull() ?: return false
@@ -174,22 +224,31 @@ class AgentTaskStore(private val workspace: File, private val sourceRoot: File) 
         check(directory.isDirectory || directory.mkdirs())
         FileChannel.open(lockFile.toPath(), StandardOpenOption.CREATE, StandardOpenOption.WRITE).use { channel ->
             channel.lock().use {
-                if (!file.isFile || hash(file.readBytes()) != expectedCurrentHash) return false
+                if (expectedCurrentHash.isNotBlank() && (!file.isFile || hash(file.readBytes()) != expectedCurrentHash)) return false
+                if (expectedCurrentHash.isBlank() && file.exists()) return false
                 if (!verifyOriginal(id, normalized, state)) return false
                 val original = state.optJSONObject("originals")?.optJSONObject(normalized) ?: return false
-                val backup = File(directory, "original/${original.getString("backup")}")
-                val recoveryName = saveRecovery(directory, file.readBytes(), 0, expectedCurrentHash)
+                // Tool-start snapshots arrive after execution has begun; they are not a
+                // guaranteed pre-edit copy and must never be restored as the original file.
+                if (!original.optBoolean("preEdit", false)) return false
+                val recoveryName = if (file.isFile) saveRecovery(directory, file.readBytes(), 0, expectedCurrentHash) else ""
                 val recoverySnapshots = state.optJSONArray("recoverySnapshots")
                     ?: JSONArray().also { state.put("recoverySnapshots", it) }
-                recoverySnapshots.put(JSONObject().put("path", normalized).put("file", recoveryName)
+                if (file.isFile) recoverySnapshots.put(JSONObject().put("path", normalized).put("file", recoveryName)
                     .put("sha256", expectedCurrentHash))
-                val temporary = File.createTempFile("restore-", ".tmp", file.parentFile)
-                try {
-                    Files.copy(backup.toPath(), temporary.toPath(), StandardCopyOption.REPLACE_EXISTING)
-                    if (hash(file.readBytes()) != expectedCurrentHash) return false
-                    Files.move(temporary.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
-                } finally {
-                    temporary.delete()
+                if (original.optBoolean("existed", true)) {
+                    val backup = File(directory, "original/${original.getString("backup")}")
+                    val temporary = File.createTempFile("restore-", ".tmp", file.parentFile)
+                    try {
+                        Files.copy(backup.toPath(), temporary.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                        Files.move(temporary.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                    } finally {
+                        temporary.delete()
+                    }
+                } else if (file.exists() && !file.delete()) return false
+                val changed = state.optJSONArray("changedPaths")
+                for (index in (changed?.length() ?: 0) - 1 downTo 0) {
+                    if (changed?.optJSONObject(index)?.optString("path") == normalized) changed.remove(index)
                 }
                 write(id, state.put("updatedAtMillis", System.currentTimeMillis()))
                 return true
@@ -414,9 +473,29 @@ class AgentTaskStore(private val workspace: File, private val sourceRoot: File) 
     private fun hasEvidenceForStep(state: JSONObject, step: JSONObject): Boolean {
         val evidence = state.optJSONArray("buildEvidence") ?: return false
         val id = step.optString("id")
+        if (id.isBlank()) return false
         for (index in 0 until evidence.length()) {
             val item = evidence.optJSONObject(index) ?: continue
-            if (id.isBlank() || item.optString("stepId") == id) return true
+            val stepId = item.optString("stepId")
+            val legacy = !item.has("status") && !item.has("artifacts")
+            if (legacy) {
+                // Older evidence entries carry only attempt/toolCallId/summary. Keep them
+                // compatible (the build tool call id is also the step id) instead of silently
+                // resetting completed steps on resume.
+                if (stepId == id || item.optString("toolCallId") == id) return true
+                continue
+            }
+            if (stepId != id) continue
+            if (item.optString("status") != "succeeded") continue
+            val artifacts = item.optJSONArray("artifacts") ?: continue
+            if (artifacts.length() == 0) continue
+            val valid = (0 until artifacts.length()).all { artifactIndex ->
+                val artifact = artifacts.optJSONObject(artifactIndex)
+                val path = artifact?.optString("path").orEmpty()
+                val digest = artifact?.optString("sha256").orEmpty()
+                path.isNotBlank() && digest.isNotBlank() && matches(path, digest)
+            }
+            if (valid) return true
         }
         return false
     }

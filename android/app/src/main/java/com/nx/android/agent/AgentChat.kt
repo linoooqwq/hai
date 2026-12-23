@@ -72,7 +72,7 @@ sealed interface AgentEvent {
     data class FollowUp(val text: String, val tokens: Long = 0L) : AgentEvent
 }
 
-enum class AgentFailure { NO_KEY, BAD_KEY, NETWORK, MODEL_NO_TOOLS, LOOP_ERROR }
+enum class AgentFailure { NO_KEY, BAD_KEY, NETWORK, MODEL_NO_TOOLS, LOOP_ERROR, BUDGET, BUILD_FAILED, TASK_STOPPED }
 
 data class AgentModelConfig(
     val providerId: String,
@@ -93,7 +93,7 @@ data class AgentModelConfig(
 
 interface AgentChat {
     val messages: List<AgentMessage>
-    suspend fun send(userText: String): Flow<AgentEvent>
+    suspend fun send(userText: String, taskId: String? = null): Flow<AgentEvent>
     fun reset()
 
     /**

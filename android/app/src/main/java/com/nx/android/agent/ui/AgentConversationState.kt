@@ -180,6 +180,7 @@ class AgentConversationState @Inject constructor(
     @Volatile private var switchAsk: AgentSwitchAsk? = null
     @Volatile private var tasks: List<AgentTaskSummary> = emptyList()
     @Volatile private var selectedTask: AgentTaskDetails? = null
+    @Volatile private var pendingTaskId: String? = null
     private val taskStore get() = AgentTaskStore(paths.agentWorkspace, paths.tool)
 
     /** 子 Agent 在跑的时候，面板要看得见它在干啥：两秒读一次它的 transcript */
@@ -549,44 +550,27 @@ class AgentConversationState @Inject constructor(
     }
 
     fun continueTask(id: String) {
+        if (conversation.running) return
         scope.launch(Dispatchers.IO) {
-            val detail = runCatching { taskStore.inspect(id) }.getOrNull() ?: return@launch
-            val instruction = if (detail.canContinue) {
+            val store = taskStore
+            val check = runCatching { store.prepareResume(id) }.getOrNull() ?: return@launch
+            val detail = runCatching { store.inspect(id) }.getOrNull() ?: return@launch
+            val checkedDetail = detail.copy(canContinue = check.canContinue, conflicts = check.conflicts,
+                reanalyzeSteps = check.reanalyzeSteps)
+            val instruction = if (checkedDetail.canContinue) {
                 "Continue task ${detail.summary.id}. Re-read its state and verify completed steps before proceeding: ${detail.request}"
             } else {
                 "Re-analyze task ${detail.summary.id} because its recorded files conflict. Report the conflict before editing: ${detail.request}"
             }
             withContext(Dispatchers.Main.immediate) {
+                if (conversation.running) return@withContext
                 draft = instruction
-                selectedTask = detail
+                selectedTask = checkedDetail
+                pendingTaskId = id
                 publish()
+                send(instruction)
+                if (!conversation.running) pendingTaskId = null
             }
-        }
-    }
-
-    fun restoreTask(id: String) {
-        scope.launch(Dispatchers.IO) {
-            val store = taskStore
-            val detail = runCatching { store.inspect(id) }.getOrNull() ?: return@launch
-            if (!detail.canContinue) {
-                selectedTask = detail
-                withContext(Dispatchers.Main.immediate) { publish() }
-                return@launch
-            }
-            val state = store.read(id)
-            val changed = state.optJSONArray("changedPaths") ?: return@launch
-            for (index in 0 until changed.length()) {
-                val entry = changed.optJSONObject(index) ?: continue
-                val path = entry.optString("path")
-                val expected = entry.optString("sha256")
-                if (!store.restore(id, path, expected, state)) {
-                    selectedTask = store.inspect(id)
-                    withContext(Dispatchers.Main.immediate) { publish() }
-                    return@launch
-                }
-            }
-            selectedTask = store.inspect(id)
-            withContext(Dispatchers.Main.immediate) { publish() }
         }
     }
 
@@ -616,6 +600,7 @@ class AgentConversationState @Inject constructor(
     fun send(text: String) {
         val words = text.trim()
         if (words.isEmpty() || conversation.running) return
+        val taskId = pendingTaskId.also { pendingTaskId = null }
         conversation.dismissFailure()
         draft = ""
         conversation.say(words)
@@ -627,7 +612,7 @@ class AgentConversationState @Inject constructor(
             val batch = AgentTextBatch()
             val thoughts = AgentTextBatch()
             try {
-                chat.send(words).collect { event ->
+                chat.send(words, taskId).collect { event ->
                     when (event) {
                         is AgentEvent.TextDelta -> {
                             // the deltas wait in the buffer: the answer is re-laid ten times a

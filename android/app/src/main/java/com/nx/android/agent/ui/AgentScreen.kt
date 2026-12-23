@@ -433,6 +433,9 @@ private fun failureText(reason: AgentFailure): Int = when (reason) {
     AgentFailure.NETWORK -> R.string.agent_error_network
     AgentFailure.MODEL_NO_TOOLS -> R.string.agent_error_no_tools
     AgentFailure.LOOP_ERROR -> R.string.agent_error_loop
+    AgentFailure.BUDGET -> R.string.agent_error_budget
+    AgentFailure.BUILD_FAILED -> R.string.agent_error_build_failed
+    AgentFailure.TASK_STOPPED -> R.string.agent_error_task_stopped
 }
 
 // ---- the flow ---------------------------------------------------------------------------------------------------

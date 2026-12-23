@@ -18,7 +18,7 @@ build takes as the app's assets:
     <apk>/drivers/         the Vulkan driver the app ships (Mesa's Turnip), unpacked by the app itself
     <apk>/manifest.json    what is in there and what it is for
 """
-import argparse, gzip, hashlib, importlib.util, json, os, re, shutil, subprocess, sys, tarfile, urllib.request
+import argparse, gzip, hashlib, importlib.util, json, os, re, shutil, subprocess, sys, tarfile, urllib.error, urllib.request
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent.parent
@@ -234,9 +234,21 @@ def fetch_body(url: str) -> str:
 def engine_release():
     """The newest release's tag and the engine package it carries"""
     api = f'https://api.github.com/repos/NixPort/pi-respack/releases/latest'
-    req = urllib.request.Request(api, headers={'User-Agent': 'nx2android-android-apk'})
-    with urllib.request.urlopen(req, timeout=60) as r:
-        release = json.loads(r.read())
+    headers = {'User-Agent': 'nx2android-android-apk', 'Accept': 'application/vnd.github+json'}
+    token = os.environ.get('GH_TOKEN', '').strip() or os.environ.get('GITHUB_TOKEN', '').strip()
+    if token:
+        headers['Authorization'] = f'Bearer {token}'
+    else:
+        print('::warning::GH_TOKEN is not set; GitHub API requests use the unauthenticated rate limit', file=sys.stderr)
+    req = urllib.request.Request(api, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            release = json.loads(r.read())
+    except urllib.error.HTTPError as error:
+        remaining = error.headers.get('X-RateLimit-Remaining', 'unknown')
+        reset = error.headers.get('X-RateLimit-Reset', 'unknown')
+        raise RuntimeError(f'GitHub releases API returned {error.code} ({error.reason}); '
+                           f'rate-limit remaining={remaining}, reset={reset}, authenticated={bool(token)}') from error
     tag = str(release.get('tag_name', ''))
     names = [str(a.get('name', '')) for a in release.get('assets', [])]
     packages = [name for name in names if ENGINE_PACKAGE.fullmatch(name)]

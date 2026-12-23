@@ -35,7 +35,7 @@ HOST = re.compile(r'^\[(dm|vk|perf|movie|lan)\]')
 def read_log(path):
     """A log's lines (the file may be big: only the tail is kept)."""
     try:
-        with open(path, 'r', errors='replace') as f:
+        with open(path, 'r', encoding='utf-8', errors='replace') as f:
             return f.read().splitlines()
     except OSError:
         return None
@@ -53,6 +53,8 @@ def scan(lines, limit=20):
             reds.append((number, line.strip()))
         elif ERROR.search(line) and not HOST.match(line.strip()):
             errors.append((number, line.strip()))
+    if limit is None:
+        return crashes, reds, errors
     return crashes[-limit:], reds[-limit:], errors[-limit:]
 
 
@@ -95,6 +97,11 @@ def triage(folder, lines=15, max_chars=4000):
             'crash_count': sum(1 for line in raw if any(pattern.search(line) for pattern, _ in CRASH)),
             'red_count': sum(1 for line in raw if RED.search(line)),
             'error_count': sum(1 for line in raw if ERROR.search(line) and not HOST.match(line.strip())),
+            'entries_truncated': any(count > 20 for count in (
+                sum(1 for line in raw if any(pattern.search(line) for pattern, _ in CRASH)),
+                sum(1 for line in raw if RED.search(line)),
+                sum(1 for line in raw if ERROR.search(line) and not HOST.match(line.strip())),
+            )),
             'crashes': [{'line': n, 'kind': k, 'text': t} for n, k, t in crashes],
             'red': [{'line': n, 'text': t} for n, t in reds],
             'errors': [{'line': n, 'text': t} for n, t in errors],
@@ -144,7 +151,10 @@ def main():
             text += f'\n{log["name"]}: (not there)\n'
             continue
         text += (f'\n{log["name"]}: {size_text(log["bytes"])}, {log["lines"]} lines, '
-                 f'{len(log["crashes"])} crash line(s), {len(log["red"])} [RED] line(s)\n')
+                 f'{log["crash_count"]} crash line(s), {log["red_count"]} [RED] line(s), '
+                 f'{log["error_count"]} error match(es)\n')
+        if log['entries_truncated']:
+            text += '(showing latest 20 crash/[RED]/error entries)\n'
         if log['crashes']:
             text += '\n' + table([(c['line'], c['kind'], c['text']) for c in log['crashes']],
                                  ('line', 'kind', 'text')) + '\n'
@@ -158,7 +168,7 @@ def main():
 
     if args.summary:
         if args.json:
-            emit(args, result, result['context'])
+            emit(args, {'verdict': verdict, 'context': result['context']}, result['context'])
         else:
             print(result['context'])
         return 0

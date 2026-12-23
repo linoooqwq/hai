@@ -252,7 +252,6 @@ fun AgentPanel(
         // 历史第一次打开就读：引擎起进程那零点几秒由加载态盖住
         conversation.ensureHistory()
         conversation.refreshTasks()
-        conversation.refreshTasks()
     }
     // 首开落在真底。这个开关只有一次机会，所以别在消息还没到的时候把它烧掉：
     // 消息到了（哪怕抽屉这会儿正开着）就补上这一跟。
@@ -583,22 +582,7 @@ fun AgentPanel(
                     }
                     if (tasksOpen) {
                         TaskList(state.tasks, state.selectedTask, conversation::viewTask,
-                            conversation::continueTask, conversation::restoreTask, conversation::closeTaskView)
-                    }
-                    GlassChip(
-                        modifier = Modifier.fillMaxWidth().height(32.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp),
-                        onClick = { tasksOpen = !tasksOpen },
-                    ) {
-                        Text(stringResource(R.string.agent_task_entry), modifier = Modifier.weight(1f),
-                            style = MaterialTheme.typography.labelMedium, color = AgentPalette.Ink)
-                        Text(state.tasks.size.toString(),
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                            color = AgentPalette.Ink2)
-                    }
-                    if (tasksOpen) {
-                        TaskList(state.tasks, state.selectedTask, conversation::viewTask,
-                            conversation::continueTask, conversation::restoreTask, conversation::closeTaskView)
+                            conversation::continueTask, conversation::closeTaskView)
                     }
                     // quick asks: they follow the page context and stay while the agent works.
                     // 只有还没开聊的新会话才给它们——开了聊就不打扰了。
@@ -1127,7 +1111,6 @@ private fun TaskList(
     selected: AgentTaskDetails?,
     onView: (String) -> Unit,
     onContinue: (String) -> Unit,
-    onRestore: (String) -> Unit,
     onClose: () -> Unit,
 ) {
     Column(
@@ -1147,7 +1130,6 @@ private fun TaskList(
                 Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     TextButton(onClick = { onView(task.id) }) { Text(stringResource(R.string.agent_task_view)) }
                     TextButton(onClick = { onContinue(task.id) }) { Text(stringResource(R.string.agent_task_continue)) }
-                    TextButton(onClick = { onRestore(task.id) }) { Text(stringResource(R.string.agent_task_restore)) }
                 }
             }
         }

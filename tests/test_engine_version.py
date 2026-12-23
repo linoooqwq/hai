@@ -130,6 +130,25 @@ class EngineVersionTests(unittest.TestCase):
             with patch.object(build_assets, 'engine_release', return_value=('v1.8.0', 'pi-agent-r1.8.0.zip')):
                 self.assertEqual('pi-agent-r1.8.0.zip', build_assets.engine_package(self.cache, True).name)
 
+    def test_latest_release_api_uses_ci_token_and_github_headers(self):
+        class Response:
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def read(self): return json.dumps({'tag_name': 'v1.9.0', 'assets': [
+                {'name': 'pi-agent-r1.9.0.zip'}]}).encode()
+
+        seen = []
+        def fake_urlopen(request, timeout=None):
+            seen.append(request)
+            return Response()
+
+        with patch.dict(os.environ, {'GH_TOKEN': 'ci-token'}, clear=False):
+            with patch.object(build_assets.urllib.request, 'urlopen', side_effect=fake_urlopen):
+                self.assertEqual(('v1.9.0', 'pi-agent-r1.9.0.zip'), build_assets.engine_release())
+        self.assertEqual('Bearer ci-token', seen[0].headers['Authorization'])
+        self.assertEqual('application/vnd.github+json', seen[0].headers['Accept'])
+        self.assertIn('nx2android-android-apk', seen[0].headers['User-agent'])
+
     def test_cache_keeps_previous_version_while_downloading_new_one(self):
         package_dir = self.cache / 'pi-respack'
         package_dir.mkdir()
