@@ -84,7 +84,8 @@ object AgentContext {
         for (line in headings) {
             if (line in chosenTail || line in chosenHead) continue
             val candidate = (chosenHead + line + chosenTail).joinToString("\n")
-            if (candidate.length > limit) break
+            // A long heading must not crowd out the shorter ones after it.
+            if (candidate.length > limit) continue
             chosenHead += line
         }
         return (chosenHead + chosenTail).joinToString("\n").take(limit)

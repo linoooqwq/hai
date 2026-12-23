@@ -56,7 +56,7 @@ to a sub-agent.
   gigabytes, and the storage page already has the per-game breakdown.
 - The sub-agents can read that file too. When you delegate a case, say in the task
   which game it is and which page the player came from.
-- Memory is layered; load only the layer that answers the turn (the engine loads global
+- Memory is layered; load only the layer that answers the turn (the app's turn loader loads global
   and temporary automatically, the others on demand):
   - global: agent/workspace/MEMORY.md - stable player preferences and recurring settings.
     One entry per line, newest first; keep it concise and do not put case history there.
@@ -75,7 +75,7 @@ to a sub-agent.
   rebuild, for example, the build page).
 
 ## Bounded repair tasks
-Before multi-step repairs, source edits or compile retries, read agent/.agents/skills/agent-task-control/SKILL.md. The engine owns the persistent task record (tasks/<task-id>/state.json, changed paths and original snapshots); do not create that directory yourself, and only supplement its evidence. Follow the skill's context selection, budget, restore and resume rules. Do not infer a Run-to-agent callback.
+Before multi-step repairs, source edits or compile retries, read agent/.agents/skills/agent-task-control/SKILL.md. The engine owns the persistent task record (tasks/<task-id>/state.json, changed paths and original snapshots); do not create or write that directory yourself: put your hypotheses, verification notes and plan in the case file or your reply. Follow the skill's context selection, budget, restore and resume rules. Do not infer a Run-to-agent callback.
 
 ## Division of labor
 - You are the concierge: how-to questions, FAQ, status lookups (how many games are in

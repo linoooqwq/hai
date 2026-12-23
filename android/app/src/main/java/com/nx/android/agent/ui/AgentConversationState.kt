@@ -180,7 +180,7 @@ class AgentConversationState @Inject constructor(
     @Volatile private var switchAsk: AgentSwitchAsk? = null
     @Volatile private var tasks: List<AgentTaskSummary> = emptyList()
     @Volatile private var selectedTask: AgentTaskDetails? = null
-    @Volatile private var pendingTaskId: String? = null
+    private val taskContinuation = AgentTaskContinuation()
     private val taskStore get() = AgentTaskStore(paths.agentWorkspace, paths.tool)
 
     /** 子 Agent 在跑的时候，面板要看得见它在干啥：两秒读一次它的 transcript */
@@ -563,13 +563,12 @@ class AgentConversationState @Inject constructor(
                 "Re-analyze task ${detail.summary.id} because its recorded files conflict. Report the conflict before editing: ${detail.request}"
             }
             withContext(Dispatchers.Main.immediate) {
-                if (conversation.running) return@withContext
+                if (!taskContinuation.claim(id, conversation.running)) return@withContext
                 draft = instruction
                 selectedTask = checkedDetail
-                pendingTaskId = id
                 publish()
                 send(instruction)
-                if (!conversation.running) pendingTaskId = null
+                taskContinuation.clearIfIdle(conversation.running)
             }
         }
     }
@@ -600,7 +599,7 @@ class AgentConversationState @Inject constructor(
     fun send(text: String) {
         val words = text.trim()
         if (words.isEmpty() || conversation.running) return
-        val taskId = pendingTaskId.also { pendingTaskId = null }
+        val taskId = taskContinuation.take()
         conversation.dismissFailure()
         draft = ""
         conversation.say(words)
@@ -715,5 +714,33 @@ class AgentConversationState @Inject constructor(
         if (text.isEmpty()) return
         conversation.appendThinking(text)
         publish()
+    }
+}
+
+/**
+ * The hand-off from Continue to the next send(): which task the next turn belongs to.
+ *
+ * Continue prepares the resume on the IO dispatcher and then resumes on the main thread. A turn
+ * can start in between (the player pressed Send, or another Continue): the claim is refused or
+ * dropped instead of overwriting the running turn's draft or task id.
+ */
+internal class AgentTaskContinuation {
+    @Volatile private var pendingTaskId: String? = null
+
+    val pending: String? get() = pendingTaskId
+
+    /** Continue claims the task for the next send(); false when a turn already started. */
+    fun claim(id: String, running: Boolean): Boolean {
+        if (running) return false
+        pendingTaskId = id
+        return true
+    }
+
+    /** send() consumes the claimed task id once; a later turn belongs to its own task. */
+    fun take(): String? = pendingTaskId.also { pendingTaskId = null }
+
+    /** send() did not start a turn: the claim is dropped so a later turn is not attributed to it. */
+    fun clearIfIdle(running: Boolean) {
+        if (!running) pendingTaskId = null
     }
 }

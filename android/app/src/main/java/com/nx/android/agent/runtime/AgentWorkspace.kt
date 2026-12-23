@@ -15,12 +15,14 @@ import javax.inject.Singleton
  * the tree it comes from is the App's.
  */
 @Singleton
-class AgentWorkspace @Inject constructor(
-    paths: AppPaths,
+class AgentWorkspace internal constructor(
+    val root: File,
     private val planter: AgentPlanter,
 ) {
 
-    val root: File = paths.agentWorkspace
+    @Inject
+    constructor(paths: AppPaths, planter: AgentPlanter) : this(paths.agentWorkspace, planter)
+
     private val memoryMd: File get() = File(root, "MEMORY.md")
     private val memoryRoot: File get() = File(root, "memory")
     private val pageState: File get() = File(root.parentFile?.parentFile, "page-state.json")

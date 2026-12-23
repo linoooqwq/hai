@@ -159,11 +159,11 @@ class AgentTaskStoreTest {
             assertEquals(AgentTaskStore.hash(file.readBytes()), artifact.getString("sha256"))
 
             val steps = state.getJSONArray("steps")
-            for (index in 0 until steps.length()) {
-                val step = steps.getJSONObject(index)
-                if (step.getString("id") == "build-1") step.put("status", "done").put("verified", true)
-            }
-            store.write(task.id, state)
+            val buildStep = (0 until steps.length())
+                .map { steps.getJSONObject(it) }
+                .single { it.getString("id") == "build-1" }
+            assertEquals("done", buildStep.getString("status"))
+            assertTrue(buildStep.getBoolean("verified"))
             assertTrue(store.resumeCheck(task.id).reanalyzeSteps.isEmpty())
 
             file.writeText("changed")

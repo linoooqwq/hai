@@ -6,6 +6,7 @@ import java.nio.file.StandardOpenOption
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -201,6 +202,52 @@ class AgentTaskStore(private val workspace: File, private val sourceRoot: File) 
     fun readSourceText(path: String): String? = runCatching {
         val file = source(path)
         if (!file.isFile || file.length() > 2_000_000L) null else file.readText()
+    }.getOrNull()
+
+    /**
+     * A cheap manifest of the source tree: relative path -> "mtime_ns:size".
+     *
+     * The task turn uses it as a build-time fallback: a change an edit heuristic
+     * missed still shows up as a different signature before the build. Build and
+     * VCS output folders and the assistant's own workspace are skipped.
+     */
+    fun sourceManifest(): Map<String, String> {
+        val root = runCatching { sourceRoot.canonicalFile }.getOrNull() ?: return emptyMap()
+        if (!root.isDirectory) return emptyMap()
+        val workspaceRoot = runCatching { workspace.canonicalFile }.getOrNull()
+        if (workspaceRoot == root) return emptyMap()
+        val out = LinkedHashMap<String, String>()
+        val pending = ArrayDeque<File>()
+        pending.add(root)
+        while (pending.isNotEmpty() && out.size < MANIFEST_LIMIT) {
+            val directory = pending.removeLast()
+            val children = directory.listFiles() ?: continue
+            for (child in children) {
+                if (child.isDirectory) {
+                    if (child.name in MANIFEST_IGNORED_DIRS) continue
+                    if (workspaceRoot != null &&
+                        runCatching { child.canonicalFile == workspaceRoot }.getOrDefault(false)
+                    ) continue
+                    pending.add(child)
+                } else if (child.isFile) {
+                    val relative = runCatching {
+                        root.toPath().relativize(child.toPath()).toString().replace('\\', '/')
+                    }.getOrNull() ?: continue
+                    val modified = runCatching {
+                        Files.getLastModifiedTime(child.toPath()).to(TimeUnit.NANOSECONDS)
+                    }.getOrNull() ?: continue
+                    out[relative] = "$modified:${child.length()}"
+                }
+            }
+        }
+        return out
+    }
+
+    /** The normalized path when it is inside the source tree and safe to track, else null. */
+    fun trackableSourcePath(path: String): String? = runCatching {
+        val normalized = normalizeSourcePath(path)
+        validateWritablePath(normalized)
+        normalized
     }.getOrNull()
 
     fun recordChangedPath(id: String, path: String, state: JSONObject) {
@@ -506,6 +553,12 @@ class AgentTaskStore(private val workspace: File, private val sourceRoot: File) 
     }
 
     companion object {
+        private const val MANIFEST_LIMIT = 50_000
+        private val MANIFEST_IGNORED_DIRS = setOf(
+            ".git", ".gradle", ".cache", "build", "__pycache__", "node_modules",
+            ".gamedump", "gamedump", ".idea", "dist", "out",
+        )
+
         fun hash(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256")
             .digest(bytes).joinToString("") { "%02x".format(it.toInt() and 0xff) }
     }

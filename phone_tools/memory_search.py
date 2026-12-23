@@ -1097,7 +1097,8 @@ def task_summary(text: str, max_chars: int = 1200) -> str:
             continue
         candidate = "\n".join(chosen_head + [line] + chosen_tail)
         if len(candidate) > limit:
-            break
+            # A long heading must not crowd out the shorter ones after it.
+            continue
         chosen_head.append(line)
     return "\n".join(chosen_head + chosen_tail)[:limit]
 
@@ -1110,7 +1111,12 @@ def write_task_summary(path: Path, text: str, max_chars: int = 1200) -> None:
 
 def source_files(public_dir: Path | None, issues: list[Path],
                  player_dir: Path | None) -> list[Path]:
-    """Every file the index is built from."""
+    """Every file the index is built from.
+
+    case-index.tsv and the player directory's spec.md / local-cases.md / MEMORY.md
+    are part of this set: when one appears or disappears the corpus changed, so
+    the index is rebuilt once and the mtime/size fast path resumes after it.
+    """
     out: list[Path] = []
     if public_dir and public_dir.is_dir():
         case_index = public_dir / "case-index.tsv"
@@ -1175,6 +1181,11 @@ def needs_rebuild(index_dir: Path, sources: list[Path]) -> bool:
     mtime+size is the fast path: when every source still has the recorded
     signature the content hashes are not recomputed. Only a changed signature
     falls through to hashing.
+
+    A source set that gained or lost a file (a new knowledge document, a new
+    case-index.tsv, a player spec.md/local-cases.md/MEMORY.md) is a change too:
+    it returns True once, and the caller's build() records the new fingerprint
+    and stat signature together, so the fast path resumes on the next search.
     """
     try:
         header = json.loads((index_dir / "index.json").read_text(encoding="utf-8"))
@@ -1192,6 +1203,11 @@ def needs_rebuild(index_dir: Path, sources: list[Path]) -> bool:
     if not sources:
         sources = [Path(p) for p in header.get("sources", [])]
     current_stat = stat_signature(sources)
+    if set(current_stat) != set(old_stat):
+        # A source file appeared or disappeared since the build. The index is
+        # stale even when every recorded file is untouched; build() refreshes
+        # both fingerprint and fingerprint_stat to the current sources.
+        return True
     if current_stat == old_stat:
         return False
     current_fp = fingerprint_of(sources)

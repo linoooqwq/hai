@@ -49,6 +49,12 @@ class AgentTaskTurn(
     private val pendingAttemptFiles = linkedSetOf<String>()
     private val buildCalls = mutableMapOf<String, Int>()
     private val editCalls = mutableMapOf<String, String>()
+    // The source tree when the task started: a build compares against it to
+    // catch changes the shell edit heuristics missed.
+    private var sourceBaseline: Map<String, String>? =
+        runCatching { store.sourceManifest() }.getOrNull()
+    // Tokens the current turn has already reported through streaming usage events.
+    private var streamedTokens = 0L
 
     init {
         state.put("status", "running").put("updatedAtMillis", now)
@@ -102,8 +108,12 @@ class AgentTaskTurn(
                 }
                 if (build) {
                     val attemptNo = budget.compileAttempts + 1
+                    val missed = unrecognizedSourceChanges()
+                    for (path in missed) {
+                        runCatching { store.recordChangedPath(id, path, state) }
+                    }
                     val snapshotted = runCatching {
-                        store.beginAttempt(id, attemptNo, pendingAttemptFiles.toList(), state)
+                        store.beginAttempt(id, attemptNo, (pendingAttemptFiles + missed).toList(), state)
                     }.getOrDefault(false)
                     if (!snapshotted) {
                         return stopTurn("Could not complete pre-compile snapshot for attempt $attemptNo", now,
@@ -157,13 +167,37 @@ class AgentTaskTurn(
                             attempt.put("status", "succeeded")
                             attempt.put("finishedAtMillis", now)
                         }
-                        recordBuildEvidence(attemptNo, event, now)
+                        if (recordBuildEvidence(attemptNo, event, now)) {
+                            // The evidence carries the artifact hashes hasEvidenceForStep
+                            // checks on resume: a successful build with artifacts is a
+                            // verified step. Builds with no changed file stay unverified.
+                            markStep(event.id, "done", verified = true)
+                        }
+                        // Build outputs are not edits of the next attempt.
+                        sourceBaseline = runCatching { store.sourceManifest() }.getOrNull() ?: sourceBaseline
                         dirty = true
                     }
                 }
             }
+            is AgentEvent.UsageUpdated -> {
+                val reported = event.generatedTokens.coerceAtLeast(0L)
+                if (reported > streamedTokens) {
+                    val delta = reported - streamedTokens
+                    streamedTokens = reported
+                    budget = budget.copy(generatedTokens = budget.generatedTokens + delta)
+                    state.put("generatedTokens", budget.generatedTokens)
+                    dirty = true
+                    if (!stopped && !budget.canStart(now)) {
+                        return stopTurn("Task budget exhausted while the turn was streaming", now,
+                            AgentFailure.BUDGET)
+                    }
+                }
+            }
             is AgentEvent.TurnDone -> {
-                budget = budget.copy(generatedTokens = budget.generatedTokens + event.tokens.coerceAtLeast(0L))
+                val total = event.tokens.coerceAtLeast(0L)
+                val remainder = (total - streamedTokens).coerceAtLeast(0L)
+                streamedTokens = 0L
+                budget = budget.copy(generatedTokens = budget.generatedTokens + remainder)
                 state.put("generatedTokens", budget.generatedTokens)
                 dirty = true
                 if (!stopped) {
@@ -355,9 +389,9 @@ class AgentTaskTurn(
             name == "cmake" -> args.any { it == "--build" || it.startsWith("--build=") }
             name == "make" || name == "gmake" -> isBuildMake(args)
             name in SHELL_NAMES -> {
-                val c = args.indexOf("-c")
-                if (c >= 0 && c + 1 < args.size) {
-                    isBuildCommand(args[c + 1], depth + 1)
+                val inline = shellInlineCommand(args)
+                if (inline != null) {
+                    isBuildCommand(inline, depth + 1)
                 } else {
                     val script = args.firstOrNull { !it.startsWith("-") }
                     script != null && isBuildScript(script)
@@ -444,7 +478,53 @@ class AgentTaskTurn(
         }
     }
 
-    private fun recordBuildEvidence(attemptNo: Int, event: AgentEvent.ToolFinished, now: Long) {
+    private fun markStep(stepId: String, status: String, verified: Boolean) {
+        for (index in 0 until steps.length()) {
+            val step = steps.getJSONObject(index)
+            if (step.optString("id") == stepId) {
+                step.put("status", status).put("verified", verified)
+            }
+        }
+    }
+
+    /**
+     * Paths that changed since the task started but no edit heuristic recorded:
+     * a shell edit written in a form the scanner does not understand, or a file
+     * changed outside the observed tools. Folding them into the build attempt
+     * gives them the same pre-build snapshot, rollback and build evidence as a
+     * tracked edit.
+     */
+    private fun unrecognizedSourceChanges(): List<String> {
+        val baseline = sourceBaseline ?: return emptyList()
+        val current = runCatching { store.sourceManifest() }.getOrNull() ?: return emptyList()
+        if (current.isEmpty() && baseline.isEmpty()) return emptyList()
+        val tracked = mutableSetOf<String>()
+        tracked += pendingAttemptFiles
+        state.optJSONObject("originals")?.keys()?.forEach { tracked += it }
+        state.optJSONArray("changedPaths")?.let { changed ->
+            for (index in 0 until changed.length()) {
+                changed.optJSONObject(index)?.optString("path")?.takeIf { it.isNotBlank() }?.let { tracked += it }
+            }
+        }
+        state.optJSONObject("attempts")?.let { attempts ->
+            for (key in attempts.keys()) {
+                attempts.optJSONObject(key)?.optJSONObject("files")?.keys()?.forEach { tracked += it }
+            }
+        }
+        val paths = linkedSetOf<String>()
+        for ((path, signature) in current) {
+            if (baseline[path] != signature) paths += path
+        }
+        for (path in baseline.keys) {
+            if (path !in current) paths += path
+        }
+        return paths.mapNotNull { store.trackableSourcePath(it) }
+            .filter { it !in tracked }
+            .distinct()
+            .sorted()
+    }
+
+    private fun recordBuildEvidence(attemptNo: Int, event: AgentEvent.ToolFinished, now: Long): Boolean {
         val attempt = state.optJSONObject("attempts")?.optJSONObject(attemptNo.toString())
         val artifacts = JSONArray()
         attempt?.optJSONObject("files")?.keys()?.forEach { path ->
@@ -462,6 +542,7 @@ class AgentTaskTurn(
             .put("artifacts", artifacts)
             .put("summary", bounded(event.resultSummary).first)
             .put("atMillis", now))
+        return artifacts.length() > 0
     }
 
     private fun previousFailedAttempt(currentNo: Int): Int? {
@@ -525,9 +606,9 @@ class AgentTaskTurn(
         val before = paths.size
         when {
             name in SHELL_NAMES -> {
-                val c = args.indexOf("-c")
-                if (c >= 0 && c + 1 < args.size) {
-                    val nested = scanShellEdits(args[c + 1])
+                val inline = shellInlineCommand(args)
+                if (inline != null) {
+                    val nested = scanShellEdits(inline)
                     paths += nested.paths
                     warnings += nested.warnings
                 }
@@ -1154,6 +1235,30 @@ class AgentTaskTurn(
         val value = target.trim().trim('"', '\'')
         return value.isBlank() || value == "-" ||
             value == "/dev/null" || value == "/dev/stdout" || value == "/dev/stderr" || value == "/dev/tty"
+    }
+
+    /**
+     * The command of `bash -c`, `sh -lc`, `bash -o pipefail -c` and the other
+     * combined short-flag spellings; null when the shell runs a script file.
+     */
+    private fun shellInlineCommand(args: List<String>): String? {
+        var index = 0
+        while (index < args.size) {
+            val arg = args[index]
+            if (arg == "--") return null
+            if (arg == "-c") return args.getOrNull(index + 1)
+            if (arg.startsWith("-") && !arg.startsWith("--") && arg.length > 1) {
+                val flags = arg.substring(1)
+                if (flags.contains('c')) return args.getOrNull(index + 1)
+                // -o takes its option name as the next token (bash -o pipefail -c ...).
+                if (flags.last() == 'o') {
+                    index += 2
+                    continue
+                }
+            }
+            index++
+        }
+        return null
     }
 
     private fun commandStartIndex(tokens: List<String>): Int {

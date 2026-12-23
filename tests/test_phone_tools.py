@@ -547,6 +547,52 @@ class MemorySearch(unittest.TestCase):
         finally:
             module.fingerprint_of = original
 
+    def test_new_source_file_rebuilds_once_then_fast_path_resumes(self):
+        module = self.load_tool()
+        root = Path(tempfile.mkdtemp(prefix='nx2a_index_newsource_'))
+        index_dir = root / 'index'
+        public = root / 'public'
+        public.mkdir()
+        (public / 'runtime-symptoms.md').write_text(
+            '# Crash\n\nA crash at the start.\n', encoding='utf-8')
+        module.build(index_dir, None, public, [], None)
+        self.assertFalse(module.needs_rebuild(index_dir, module.source_files(public, [], None)))
+        (public / 'shader-split.md').write_text(
+            '# Build\n\nThe shader split failed.\n', encoding='utf-8')
+        sources = module.source_files(public, [], None)
+        self.assertTrue(module.needs_rebuild(index_dir, sources))
+        module.build(index_dir, None, public, [], None)
+        # The rebuild refreshed fingerprint and fingerprint_stat together, so the
+        # mtime/size fast path is back for the next search.
+        self.assertFalse(module.needs_rebuild(index_dir, module.source_files(public, [], None)))
+
+    def test_player_and_case_index_source_changes_rebuild_once(self):
+        module = self.load_tool()
+        root = Path(tempfile.mkdtemp(prefix='nx2a_index_playersrc_'))
+        index_dir = root / 'index'
+        public = root / 'public'
+        public.mkdir()
+        (public / 'runtime-symptoms.md').write_text(
+            '# Crash\n\nA crash at the start.\n', encoding='utf-8')
+        player = root / 'player'
+        player.mkdir()
+        module.build(index_dir, None, public, [], player)
+        self.assertFalse(module.needs_rebuild(index_dir, module.source_files(public, [], player)))
+        (player / 'spec.md').write_text('# Case\n\nA case file appeared.\n', encoding='utf-8')
+        self.assertTrue(module.needs_rebuild(index_dir, module.source_files(public, [], player)))
+        module.build(index_dir, None, public, [], player)
+        self.assertFalse(module.needs_rebuild(index_dir, module.source_files(public, [], player)))
+        (player / 'spec.md').unlink()
+        self.assertTrue(module.needs_rebuild(index_dir, module.source_files(public, [], player)))
+        module.build(index_dir, None, public, [], player)
+        self.assertFalse(module.needs_rebuild(index_dir, module.source_files(public, [], player)))
+        header = ('source\tref\tstate\tarea\tsymptom\tlayer\tkind\tfork\tgame\tids\t'
+                  'switches\tpaths\ttitle\tsummary\turl')
+        (public / 'case-index.tsv').write_text(header + '\n', encoding='utf-8')
+        self.assertTrue(module.needs_rebuild(index_dir, module.source_files(public, [], player)))
+        module.build(index_dir, None, public, [], player)
+        self.assertFalse(module.needs_rebuild(index_dir, module.source_files(public, [], player)))
+
     def test_old_float_fingerprint_index_needs_a_rebuild(self):
         module = self.load_tool()
         index_dir = Path(tempfile.mkdtemp(prefix='nx2a_index_legacy_'))
@@ -562,6 +608,16 @@ class MemorySearch(unittest.TestCase):
         summary = module.task_summary(text, max_chars=80)
         self.assertLessEqual(len(summary), 80)
         self.assertIn('last evidence line', summary)
+
+    def test_task_summary_skips_an_oversized_heading_for_shorter_ones(self):
+        module = self.load_tool()
+        text = ('# ' + 'x' * 100 + '\n# short\n' +
+                '\n'.join(f'tail line {i}' for i in range(8)) + '\nlast evidence line')
+        summary = module.task_summary(text, max_chars=120)
+        self.assertLessEqual(len(summary), 120)
+        self.assertIn('# short', summary)
+        self.assertIn('last evidence line', summary)
+        self.assertNotIn('x' * 100, summary)
 
     def test_context_near_limit_validates_threshold(self):
         module = self.load_tool()

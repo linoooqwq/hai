@@ -57,8 +57,15 @@ sealed interface AgentEvent {
     data class TurnDone(val assistantText: String, val tokens: Long = 0L) : AgentEvent
     data class Failed(val reason: AgentFailure) : AgentEvent
 
-    /** The running context occupancy (tokens in the model's window) and the window itself. */
-    data class UsageUpdated(val contextTokens: Long, val contextWindow: Long) : AgentEvent
+    /**
+     * The running context occupancy (tokens in the model's window), the window
+     * itself, and how many tokens the current turn has generated so far.
+     */
+    data class UsageUpdated(
+        val contextTokens: Long,
+        val contextWindow: Long,
+        val generatedTokens: Long = 0L,
+    ) : AgentEvent
 
     /** A sub-agent finished: the notice that says so. */
     data class Notification(val notification: AgentNotification) : AgentEvent

@@ -624,14 +624,22 @@ class PiAgentChat @Inject constructor(
             val turn = activeTurn
             val appTurn = engineTurnIsApp && turn != null && !turn.settled
             if (appTurn) {
+                if (parsed.output > 0L) turn.ledger.output += parsed.output
+                if (parsed.endOutput > 0L) turn.ledger.endOutput = parsed.endOutput
                 if (parsed.seen > turn.ledger.context) {
                     turn.ledger.context = parsed.seen
                     parsed.events.add(
-                        0, AgentEvent.UsageUpdated(occupancy(turn.ledger.context), sessionWindow),
+                        0,
+                        AgentEvent.UsageUpdated(occupancy(turn.ledger.context), sessionWindow, turn.ledger.output),
+                    )
+                } else if (parsed.output > 0L) {
+                    // Output grows between context readings too: stream it so the
+                    // task budget can stop a long turn before it settles.
+                    parsed.events.add(
+                        0,
+                        AgentEvent.UsageUpdated(occupancy(turn.ledger.context), sessionWindow, turn.ledger.output),
                     )
                 }
-                if (parsed.output > 0L) turn.ledger.output += parsed.output
-                if (parsed.endOutput > 0L) turn.ledger.endOutput = parsed.endOutput
                 for (e in parsed.events) {
                     if (e is AgentEvent.TextDelta) turn.answer.append(e.text)
                     turn.events.trySend(EngineEvent.For(e))

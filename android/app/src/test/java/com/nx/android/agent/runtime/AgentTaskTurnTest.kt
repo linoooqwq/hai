@@ -87,6 +87,40 @@ class AgentTaskTurnTest {
     }
 
     @Test
+    fun `streaming usage stops a turn at the output token budget`() {
+        val root = Files.createTempDirectory("task-stream-budget").toFile()
+        try {
+            val store = AgentTaskStore(root, root)
+            val task = AgentTaskTurn(store, "repair", 1000)
+            assertTrue(task.observe(AgentEvent.UsageUpdated(100, 1000, 15_000), 1001))
+            assertFalse(task.observe(AgentEvent.UsageUpdated(200, 1000, 20_000), 1002))
+            assertEquals(AgentFailure.BUDGET, task.failureCode)
+            assertEquals("stopped", store.read(task.id).getString("status"))
+            assertEquals(20_000L, store.read(task.id).getLong("generatedTokens"))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `streamed tokens are not counted twice when the turn settles`() {
+        val root = Files.createTempDirectory("task-stream-count").toFile()
+        try {
+            val store = AgentTaskStore(root, root)
+            val task = AgentTaskTurn(store, "repair", 1000)
+            assertTrue(task.observe(AgentEvent.UsageUpdated(100, 1000, 4_000), 1001))
+            assertTrue(task.observe(AgentEvent.UsageUpdated(200, 1000, 7_500), 1002))
+            assertTrue(task.observe(AgentEvent.TurnDone("done", 7_500), 1003))
+            assertEquals(7_500L, store.read(task.id).getLong("generatedTokens"))
+            // A turn that never streamed usage still counts its reported tokens.
+            assertTrue(task.observe(AgentEvent.TurnDone("next", 500), 1004))
+            assertEquals(8_000L, store.read(task.id).getLong("generatedTokens"))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `real build entry points count as compile attempts`() {
         val root = Files.createTempDirectory("task-build-detection").toFile()
         try {
@@ -105,6 +139,11 @@ class AgentTaskTurnTest {
                 "make all",
                 "./build.sh",
                 "bash -c \"make -j4\"",
+                "cd nxnative/dm/android && make -j4",
+                "cd nxnative/dm/android && ./gradlew assembleDebug",
+                "bash -lc \"make -j4\"",
+                "sh -lc 'python3 -m porter host'",
+                "bash -lc \"cmake --build build\"",
                 "./gradlew :android:testDebugUnitTest",
                 "env FOO=bar ./gradlew assembleDebug",
                 "cargo build",
@@ -127,6 +166,9 @@ class AgentTaskTurnTest {
                 "python3 -m porter tools --download",
                 "cargo clean",
                 "grep -n make file",
+                "cd nxnative/dm/android && ls",
+                "bash -lc \"make install\"",
+                "bash -lc \"echo hello\"",
             )
             nonBuilds.forEachIndexed { index, command ->
                 val task = AgentTaskTurn(store, "plain-$index", 5000L + index)
@@ -166,6 +208,67 @@ class AgentTaskTurnTest {
             root.deleteRecursively()
         }
     }
+
+    @Test
+    fun `unrecognised source changes are folded into the build attempt`() {
+        val root = Files.createTempDirectory("task-build-fallback").toFile()
+        try {
+            val source = root.resolve("source").also { it.mkdirs() }
+            source.resolve("engine.c").writeText("base")
+            val missed = source.resolve("missed.c").also { it.writeText("base") }
+            val store = AgentTaskStore(root.resolve("workspace"), source)
+            val task = AgentTaskTurn(store, "repair", 1000)
+            // A change no edit heuristic saw (e.g. a shell form the scanner does not know).
+            missed.writeText("edited")
+            assertTrue(task.observe(AgentEvent.ToolStarted(
+                AgentToolCard("build-1", "bash", "make -j4", AgentToolState.RUNNING),
+                JSONObject().put("command", "make -j4")), 1001))
+            val state = store.read(task.id)
+            val files = state.getJSONObject("attempts").getJSONObject("1").getJSONObject("files")
+            assertTrue("missed.c is folded into the attempt", files.has("missed.c"))
+            assertFalse("an untouched file is not folded", files.has("engine.c"))
+            val changed = state.getJSONArray("changedPaths")
+            assertEquals("missed.c", changed.getJSONObject(0).getString("path"))
+            // The failed build's changes are rolled back to the pre-build content.
+            missed.writeText("built")
+            assertFalse(task.observe(AgentEvent.ToolFinished("build-1", AgentToolState.FAILED, "error: boom"), 1002))
+            assertEquals("edited", missed.readText())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `build evidence covers folded changes and build outputs are not folded again`() {
+        val root = Files.createTempDirectory("task-build-fallback-ok").toFile()
+        try {
+            val source = root.resolve("source").also { it.mkdirs() }
+            val missed = source.resolve("missed.c").also { it.writeText("base") }
+            val store = AgentTaskStore(root.resolve("workspace"), source)
+            val task = AgentTaskTurn(store, "repair", 1000)
+            missed.writeText("edited")
+            assertTrue(task.observe(AgentEvent.ToolStarted(
+                AgentToolCard("build-1", "bash", "make -j4", AgentToolState.RUNNING),
+                JSONObject().put("command", "make -j4")), 1001))
+            // The build itself writes an output file.
+            source.resolve("generated.c").writeText("built")
+            assertTrue(task.observe(AgentEvent.ToolFinished("build-1", AgentToolState.DONE, "built"), 1002))
+            val evidence = store.read(task.id).getJSONArray("buildEvidence").getJSONObject(0)
+            val artifacts = evidence.getJSONArray("artifacts")
+            assertEquals("missed.c", artifacts.getJSONObject(0).getString("path"))
+            assertEquals(AgentTaskStore.hash(missed.readBytes()), artifacts.getJSONObject(0).getString("sha256"))
+            // Outputs written by the build itself are not edits of the next attempt.
+            assertTrue(task.observe(AgentEvent.ToolStarted(
+                AgentToolCard("build-2", "bash", "make -j4", AgentToolState.RUNNING),
+                JSONObject().put("command", "make -j4")), 1003))
+            val files = store.read(task.id).getJSONObject("attempts").getJSONObject("2").getJSONObject("files")
+            assertFalse(files.has("generated.c"))
+            assertFalse(files.has("missed.c"))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     @Test
     fun `records the selected game at turn creation`() {
         val root = Files.createTempDirectory("task-game").toFile()

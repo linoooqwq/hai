@@ -75,6 +75,17 @@ class AgentContextTest {
     }
 
     @Test
+    fun `task summary keeps shorter headings after one that does not fit`() {
+        val text = "# " + "x".repeat(100) + "\n# short\n" +
+            (0 until 8).joinToString("\n") { "tail line $it" } + "\nlast evidence line"
+        val summary = AgentContext.taskSummary(text, 120)
+        assertTrue(summary.length <= 120)
+        assertTrue(summary.contains("# short"))
+        assertTrue(summary.contains("last evidence line"))
+        assertFalse(summary.contains("x".repeat(100)))
+    }
+
+    @Test
     fun `nearLimit fails closed on an invalid threshold`() {
         assertFalse(AgentContext.nearLimit(99, 100, 1.0))
         assertTrue(AgentContext.nearLimit(100, 100, 1.0))
