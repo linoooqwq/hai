@@ -17,7 +17,7 @@ class EngineCopy(unittest.TestCase):
     def test_copied_once_and_kept(self):
         nx = paths.engine_copy(self.bundle, self.image)
         self.assertEqual(nx, self.t / 'home/engine/nxnative')
-        self.assertEqual((nx / 'dm/tool.py').read_text(), 'v1')
+        self.assertEqual((nx / 'dm/tool.py').read_text(encoding='utf-8'), 'v1')
         (nx / 'dm/obj').mkdir()   # a build's output in the copy stays for the next launch
         self.assertEqual(paths.engine_copy(self.bundle, self.image), nx)
         self.assertTrue((nx / 'dm/obj').is_dir())
@@ -26,7 +26,7 @@ class EngineCopy(unittest.TestCase):
         nx = paths.engine_copy(self.bundle, self.image); (nx / 'dm/obj').mkdir()
         (self.bundle / 'nxnative/dm/tool.py').write_text('v2'); (self.bundle / 'VERSION').write_text('v0.9.1\n'); self.image.write_bytes(b'x' * 11)
         nx = paths.engine_copy(self.bundle, self.image)
-        self.assertEqual((nx / 'dm/tool.py').read_text(), 'v2')
+        self.assertEqual((nx / 'dm/tool.py').read_text(encoding='utf-8'), 'v2')
         self.assertFalse((nx / 'dm/obj').exists())
         self.assertEqual([p.name for p in (self.t / 'home').iterdir()], ['engine'])   # no partial copy left
 

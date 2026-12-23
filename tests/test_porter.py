@@ -199,9 +199,9 @@ class DataPack(unittest.TestCase):
                                  aoc=t / 'aoc', language='ja')
             o = t / 'out-data'
             self.assertTrue((o / 'mods/main.patched.bin').is_file()); self.assertTrue((o / 'RomFS/Data/a.bin').is_file()); self.assertTrue((o / 'aoc/1/d.bin').is_file())
-            env = (o / 'env.txt').read_text()
+            env = (o / 'env.txt').read_text(encoding='utf-8')
             self.assertIn('DM_LANG=ja', env); self.assertIn(f'DM_AOC_DIR={t / "out-data"}/aoc', env)   # the pack's own folder
-            self.assertEqual((o / 'settings.txt').read_text(), 'docked=0\noverlay=1\nrumble=1\n')
+            self.assertEqual((o / 'settings.txt').read_text(encoding='utf-8'), 'docked=0\noverlay=1\nrumble=1\n')
             self.assertEqual((man['files'], man['bytes'], man['dlc'], man['requires']), (4, 35, [1], ['bcn']))   # the installer checks requires
             # the profile's state and what the game needs are not in the manifest: the pack carries the profile
             # (profile/<title id>/), and the app reads it there (a pack without it falls back to the manifest's rows)
@@ -209,10 +209,10 @@ class DataPack(unittest.TestCase):
             self.assertEqual(datapack.read_manifest(o)['package'], 'org.nx2a.neo')
             datapack.build(t / 'touch-data', profile=p, version='v196608', display='1.03', patched=t / 'patched', romfs=t / 'romfs', shaders=t / 'shaders.dmsv',
                            settings=pipeline.TOUCH_SETTINGS)   # --touch: the gamepad starts hidden, the profile's other settings stay
-            self.assertEqual((t / 'touch-data/settings.txt').read_text(), 'docked=0\noverlay=0\nrumble=1\n')
+            self.assertEqual((t / 'touch-data/settings.txt').read_text(encoding='utf-8'), 'docked=0\noverlay=0\nrumble=1\n')
             bare = android_profile.load(profile_dir([('status', 'experimental')]).name); os.environ.pop('DM_GAMES_DIR', None)   # no setting rows: --touch alone still writes the file
             datapack.build(t / 'bare-data', profile=bare, version='v196608', display='1.03', patched=t / 'patched', romfs=t / 'romfs', shaders=t / 'shaders.dmsv', settings=pipeline.TOUCH_SETTINGS)
-            self.assertEqual((t / 'bare-data/settings.txt').read_text(), 'overlay=0\n')
+            self.assertEqual((t / 'bare-data/settings.txt').read_text(encoding='utf-8'), 'overlay=0\n')
         finally:
             shutil.rmtree(t, ignore_errors=True)
 
@@ -298,7 +298,7 @@ class DataPack(unittest.TestCase):
                                  romfs_at=str(t / 'romfs'))
             o = t / 'out-data'
             self.assertFalse((o / 'RomFS').exists())                       # the pack does not carry the game's files
-            self.assertIn(f'DM_ROMFS={t / "romfs"}', (o / 'env.txt').read_text())   # the host reads them from there
+            self.assertIn(f'DM_ROMFS={t / "romfs"}', (o / 'env.txt').read_text(encoding='utf-8'))   # the host reads them from there
             self.assertNotIn('romfs_at', man)   # where the game's files live is in the runtime's marker, not the manifest
             from porter.runtime_update import build_marker
             self.assertEqual(build_marker('h', str(t / 'romfs'))['romfs'], str(t / 'romfs'))   # the marker says it
@@ -1128,7 +1128,7 @@ class UnrealShaders(unittest.TestCase):
         phone_port.PhonePort.device_ue(p)
         self.assertEqual(p.asked, [[b'one']])   # the decoder was asked once: the second round wanted nothing
         self.assertEqual((p.dirs['v1'] / 'ue_shaders' / 'ShaderArchive-Global.ushaderbytecode').read_bytes(), b'shaders')
-        self.assertEqual((p.dirs['v1'] / 'ue_shaders' / 'stamp').read_text(), p.stamp)
+        self.assertEqual((p.dirs['v1'] / 'ue_shaders' / 'stamp').read_text(encoding='utf-8'), p.stamp)
 
     def test_a_stream_the_decoder_fails_on_is_asked_again(self):   # the round that decodes none of them says so
         from porter.upstream import BuildError

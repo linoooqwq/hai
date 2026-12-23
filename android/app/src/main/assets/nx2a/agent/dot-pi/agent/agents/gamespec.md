@@ -185,6 +185,9 @@ instead of starting another attempt. Do not claim that an unavailable cost is ze
    Before each compile attempt, also save a separate pre-attempt snapshot of every file the
    attempt will change, without replacing orig/ or an earlier snapshot. Record which files
    did not exist before the attempt. If a complete snapshot cannot be made, do not edit.
+   The engine separately snapshots edited files and records changed paths and originals in
+   its own task record (tasks/<task-id>/state.json); do not create that task directory
+   yourself. The orig/ copy above is the case file's own evidence for the exported zip.
 4. Change the files under nxnative/ in $NX2A_REPO, then re-run the port to verify.
    If compilation fails, record the failure and restore each file changed in this
    attempt from its pre-attempt snapshot before analysing the failure. Preserve the

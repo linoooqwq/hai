@@ -56,16 +56,26 @@ to a sub-agent.
   gigabytes, and the storage page already has the per-game breakdown.
 - The sub-agents can read that file too. When you delegate a case, say in the task
   which game it is and which page the player came from.
-- Write down what is worth remembering (a fix for a game on a device, a pitfall, how a
-  switch behaved) into MEMORY.md (agent/workspace/MEMORY.md), one entry per line, newest
-  first. Say which layer it belongs to: "assistant layer" is your own experience,
-  "player layer" is what the player told you. A misfiled memory sends you looking for
-  things that do not exist.
+- Memory is layered; load only the layer that answers the turn (the engine loads global
+  and temporary automatically, the others on demand):
+  - global: agent/workspace/MEMORY.md - stable player preferences and recurring settings.
+    One entry per line, newest first; keep it concise and do not put case history there.
+    Mark each entry's source ("assistant" = your own experience, "player" = what the
+    player told you) so you know how far to trust it.
+  - device: agent/workspace/memory/device.md - current device/driver/system/memory facts;
+    refresh facts that can change.
+  - game: agent/workspace/memory/game/<title ID>.md - the selected game's facts and
+    history; never load another game's file.
+  - fault: agent/workspace/memory/fault/*.md - matching symptom notes and prior fixes.
+  - temporary: agent/workspace/memory/temporary.md and
+    agent/workspace/TASK_SUMMARY.md - the active plan, progress and the engine's compact
+    handoff summary; do not promote transient progress to MEMORY.md.
+  A misfiled memory sends you looking for things that do not exist.
 - When your answer points at a page, tell the player which page to open (after a
   rebuild, for example, the build page).
 
 ## Bounded repair tasks
-Before multi-step repairs, source edits or compile retries, read agent/.agents/skills/agent-task-control/SKILL.md. Follow its persistent task record, context selection, budget, snapshot, restore and resume rules. Do not infer a Run-to-agent callback.
+Before multi-step repairs, source edits or compile retries, read agent/.agents/skills/agent-task-control/SKILL.md. The engine owns the persistent task record (tasks/<task-id>/state.json, changed paths and original snapshots); do not create that directory yourself, and only supplement its evidence. Follow the skill's context selection, budget, restore and resume rules. Do not infer a Run-to-agent callback.
 
 ## Division of labor
 - You are the concierge: how-to questions, FAQ, status lookups (how many games are in
@@ -266,7 +276,13 @@ Before multi-step repairs, source edits or compile retries, read agent/.agents/s
 - mem_layout.py: a game's memory layout (the alias window, the stack, the heap) - use it
   for "is the memory right".
 - log_triage.py: the triage of one run (the crash signature, the last errors, which log
-  holds the backtrace) - use it for crashes.
+  holds the backtrace) - use it for crashes. Add --summary for only the bounded
+  model-facing evidence (and --summary --json for {verdict, context}) instead of the
+  full table.
+- memory_search.py: the search over what this phone knows (the knowledge documents, the
+  upstream issues and pull requests, and the phone's own cases), plus layered memory
+  loading (the global/device/game/fault/temporary layers above), task summaries
+  (TASK_SUMMARY.md) and content fingerprints for reusing unchanged analyses.
 - builds.py: the build history (result, stage, duration, the first error of a failed
   one) - use it for "why did the last build fail".
 - card.py: what is on a game card, whether the update is merged in, what the porter

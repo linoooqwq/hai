@@ -48,11 +48,39 @@ class AgentContextTest {
     }
 
     @Test
+    fun `containsAny matches ascii words on boundaries and chinese as substrings`() {
+        assertFalse(AgentContext.needsDevice("explain the program"))
+        assertFalse(AgentContext.needsFault("open the dialog and check the logic"))
+        assertTrue(AgentContext.needsDevice("the ram is full"))
+        assertTrue(AgentContext.needsFault("the log shows an error"))
+        assertTrue(AgentContext.needsDevice("\u8bf7\u770b\u4e00\u4e0b\u8bbe\u5907\u5185\u5b58"))
+    }
+
+    @Test
     fun `summarizes near the context limit`() {
         assertFalse(AgentContext.nearLimit(80, 100))
         assertTrue(AgentContext.nearLimit(85, 100))
         val summary = AgentContext.taskSummary("# task\nnoise\n[tool]\nmore\nlast")
         assertTrue(summary.contains("# task"))
         assertTrue(summary.contains("[tool]"))
+    }
+
+    @Test
+    fun `task summary reserves room for the tail`() {
+        val text = (0 until 60).joinToString("\n") { "# heading $it " + "x".repeat(20) } +
+            "\nlast evidence line"
+        val summary = AgentContext.taskSummary(text, 80)
+        assertTrue(summary.length <= 80)
+        assertTrue(summary.contains("last evidence line"))
+    }
+
+    @Test
+    fun `nearLimit fails closed on an invalid threshold`() {
+        assertFalse(AgentContext.nearLimit(99, 100, 1.0))
+        assertTrue(AgentContext.nearLimit(100, 100, 1.0))
+        assertTrue(AgentContext.nearLimit(1, 100, 0.0))
+        assertTrue(AgentContext.nearLimit(1, 100, -0.5))
+        assertTrue(AgentContext.nearLimit(1, 100, 1.5))
+        assertTrue(AgentContext.nearLimit(1, 100, Double.NaN))
     }
 }

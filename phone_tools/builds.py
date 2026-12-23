@@ -31,7 +31,7 @@ def records(root):
         path = folder / 'record.json'
         if not path.is_file(): continue
         try:
-            record = json.loads(path.read_text(errors='replace'))
+            record = json.loads(path.read_text(encoding='utf-8', errors='replace'))
         except (OSError, ValueError) as exc:
             out.append({'id': folder.name, 'error': f'record unreadable: {exc}'})
             continue
@@ -46,7 +46,7 @@ def first_error(folder):
     """The first line of the build log that says something went wrong."""
     path = folder / 'log.txt'
     try:
-        with open(path, 'r', errors='replace') as f:
+        with open(path, 'r', encoding='utf-8', errors='replace') as f:
             for number, line in enumerate(f, 1):
                 if ERROR.search(line):
                     return {'line': number, 'text': line.strip()}

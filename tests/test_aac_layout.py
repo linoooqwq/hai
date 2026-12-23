@@ -40,7 +40,7 @@ int main(void) {
             self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_pcm_order_opt_in(self):
-        source = (COMPAT / 'audioconverter_mediacodec.c').read_text()
+        source = (COMPAT / 'audioconverter_mediacodec.c').read_text(encoding='utf-8')
         setup = source[source.index('struct dm_audio_converter {'):source.index('// one descriptor')]
         start = source.index('static void keep(')
         keep = source[start:source.index('// collect the codec', start)]

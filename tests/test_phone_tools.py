@@ -161,6 +161,19 @@ class Builds(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('the shader table does not match', result.stdout)
 
+    def test_the_first_error_is_read_as_utf8(self):
+        spec = importlib.util.spec_from_file_location('builds_utf8_test', TOOLS / 'builds.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        home = Path(tempfile.mkdtemp(prefix='nx2a_home_utf8_'))
+        folder = home / 'builds' / 'abc'
+        folder.mkdir(parents=True)
+        (folder / 'log.txt').write_text('working\n[RED] \u7740\u8272\u5668\u5207\u5206\u5931\u8d25\n',
+                                        encoding='utf-8')
+        found = module.first_error(folder)
+        self.assertIsNotNone(found)
+        self.assertIn('\u7740\u8272\u5668\u5207\u5206\u5931\u8d25', found['text'])
+
 
 class PortStatus(unittest.TestCase):
     def snapshot(self, games):
@@ -510,6 +523,55 @@ class MemorySearch(unittest.TestCase):
         result = module.load_context(workspace, ['global', 'device'], max_chars=20)
         self.assertIn('[global]', result)
         self.assertNotIn('[dev', result)
+
+    def test_index_rebuild_uses_mtime_size_fast_path(self):
+        module = self.load_tool()
+        root = Path(tempfile.mkdtemp(prefix='nx2a_index_fastpath_'))
+        index_dir = root / 'index'
+        public = root / 'public'
+        public.mkdir()
+        doc = public / 'runtime-symptoms.md'
+        doc.write_text('# Crash\n\nA crash at the start with a missing glyph.\n\n'
+                       '# Build\n\nThe shader split failed.\n', encoding='utf-8')
+        module.build(index_dir, None, public, [], None)
+        self.assertFalse(module.needs_rebuild(index_dir, [doc]))
+        calls = []
+        original = module.fingerprint_of
+        module.fingerprint_of = lambda paths: (calls.append(list(paths)), original(paths))[1]
+        try:
+            self.assertFalse(module.needs_rebuild(index_dir, [doc]))
+            self.assertEqual([], calls)   # mtime+size unchanged: the fast path skips hashing
+            doc.write_text(doc.read_text(encoding='utf-8') + '\nmore text\n', encoding='utf-8')
+            self.assertTrue(module.needs_rebuild(index_dir, [doc]))
+            self.assertEqual(1, len(calls))   # mtime/size changed: the hash is recomputed
+        finally:
+            module.fingerprint_of = original
+
+    def test_old_float_fingerprint_index_needs_a_rebuild(self):
+        module = self.load_tool()
+        index_dir = Path(tempfile.mkdtemp(prefix='nx2a_index_legacy_'))
+        (index_dir / 'index.json').write_text(json.dumps({
+            'docs': [], 'df': {}, 'avg_length': 1.0, 'chunk_doc': [],
+            'fingerprint': {'a.md': 1700000000.0}, 'sources': ['a.md'],
+        }), encoding='utf-8')
+        self.assertTrue(module.needs_rebuild(index_dir, [index_dir / 'a.md']))
+
+    def test_task_summary_keeps_the_tail_when_headings_overflow(self):
+        module = self.load_tool()
+        text = '\n'.join(f'# heading {i} ' + 'x' * 20 for i in range(60)) + '\nlast evidence line'
+        summary = module.task_summary(text, max_chars=80)
+        self.assertLessEqual(len(summary), 80)
+        self.assertIn('last evidence line', summary)
+
+    def test_context_near_limit_validates_threshold(self):
+        module = self.load_tool()
+        self.assertFalse(module.context_near_limit(10, 100))
+        self.assertTrue(module.context_near_limit(85, 100))
+        self.assertFalse(module.context_near_limit(99, 100, 1.0))
+        self.assertTrue(module.context_near_limit(100, 100, 1.0))
+        # out-of-range thresholds fail closed instead of disabling the summary
+        for bad in (0, -0.5, 1.5, float('nan'), float('inf')):
+            self.assertTrue(module.context_near_limit(1, 100, bad), bad)
 
     DOC = """# A document
 

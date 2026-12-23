@@ -70,7 +70,9 @@ class AgentWorkspace @Inject constructor(
         val result = analysisResult(source)
         val stamp = analysisStamp(source)
         if (!result.isFile || !stamp.isFile) return null
-        return if (stamp.readText().trim() == fingerprint(source)) result.readText(Charsets.UTF_8) else null
+        val current = runCatching { fingerprint(source) }.getOrNull() ?: return null
+        val recorded = runCatching { stamp.readText(Charsets.UTF_8).trim() }.getOrNull() ?: return null
+        return if (recorded == current) runCatching { result.readText(Charsets.UTF_8) }.getOrNull() else null
     }
 
     fun cacheAnalysis(source: File, analysis: String) {
@@ -93,7 +95,9 @@ class AgentWorkspace @Inject constructor(
         File(File(root, "analysis"), "${safeFileName(source)}.sha256")
 
     private fun safeFileName(source: File): String =
-        source.absolutePath.replace(Regex("[^A-Za-z0-9._-]+"), "_").takeLast(160)
+        MessageDigest.getInstance("SHA-256")
+            .digest(source.absolutePath.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
 
     private fun fingerprint(source: File): String {
         val digest = MessageDigest.getInstance("SHA-256")

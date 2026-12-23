@@ -404,14 +404,19 @@ class AgentTaskStore(private val workspace: File, private val sourceRoot: File) 
                             restoredPaths.put(path)
                             continue
                         }
-                        val enforceExpected = entry.optBoolean("expectedRecorded", true)
-                        if (!file.isFile || (enforceExpected && !expectedExists)) {
+                        // A new file is deleted only when its content still matches the
+                        // attempt output. An unrefreshed beginAttempt entry has no
+                        // attempt-time hash (expectedRecorded=false), so there is nothing
+                        // to compare against: refuse the deletion and report the conflict.
+                        if (!file.isFile || !entry.optBoolean("expectedRecorded", false) ||
+                            !expectedExists || expectedHash.isBlank()
+                        ) {
                             conflicts.put(path)
                             continue
                         }
                         val current = file.readBytes()
                         val currentHash = hash(current)
-                        if (enforceExpected && currentHash != expectedHash) {
+                        if (currentHash != expectedHash) {
                             conflicts.put(path)
                             continue
                         }

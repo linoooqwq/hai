@@ -74,6 +74,19 @@ class AgentTaskTurnTest {
     }
 
     @Test
+    fun `negative token reports do not reduce generated tokens`() {
+        val root = Files.createTempDirectory("task-negative-tokens").toFile()
+        try {
+            val store = AgentTaskStore(root, root)
+            val task = AgentTaskTurn(store, "repair", 1000)
+            assertTrue(task.observe(AgentEvent.TurnDone("done", -500), 1001))
+            assertEquals(0L, store.read(task.id).getLong("generatedTokens"))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `real build entry points count as compile attempts`() {
         val root = Files.createTempDirectory("task-build-detection").toFile()
         try {

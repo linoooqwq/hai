@@ -69,7 +69,7 @@ class PixelFont(unittest.TestCase):
     def test_fallback_header_matches_the_pack(self):
         import importlib.util
         spec = importlib.util.spec_from_file_location('make_pixel_font', DM / 'tools/make_pixel_font.py'); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-        self.assertEqual((DM / 'android/pixel_font_latin1.h').read_text(), m.latin1_header(PACK.read_bytes()))
+        self.assertEqual((DM / 'android/pixel_font_latin1.h').read_text(encoding='utf-8'), m.latin1_header(PACK.read_bytes()))
 
     def test_converter(self):
         import importlib.util

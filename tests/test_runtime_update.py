@@ -45,7 +45,7 @@ class RuntimeUpdateTest(unittest.TestCase):
         # the fake profile header is the profile's own game.tsv: the test computes the fingerprint the same way
         (self.dm / 'games' / 'game.py').write_text('''import pathlib, sys
 out = pathlib.Path(sys.argv[3]); d = pathlib.Path(sys.argv[2])
-out.write_text((d / 'game.tsv').read_text())
+out.write_text((d / 'game.tsv').read_text(encoding='utf-8'))
 ''')
         self.build = self.dm / 'android' / 'build.py'
         component = built_component()
@@ -54,8 +54,8 @@ args = sys.argv
 assert '--play' in args and '--release' in args
 assert os.environ['DM_GAMES_FIRST'] == '1'
 profile = pathlib.Path(os.environ['DM_GAMES_DIR']) / os.environ['DM_GAME']
-assert (profile / 'game.tsv').read_text().startswith('effective game profile')
-assert (profile / 'android.tsv').read_text() == 'effective android profile'
+assert (profile / 'game.tsv').read_text(encoding='utf-8').startswith('effective game profile')
+assert (profile / 'android.tsv').read_text(encoding='utf-8') == 'effective android profile'
 assert not list(profile.glob('*.h'))
 out = pathlib.Path(args[args.index('--out')+1]); out.mkdir()
 (out / 'libdmhost.so').write_bytes({component!r})
@@ -111,7 +111,7 @@ for name in ('libhook_impl.so', 'libmain_hook.so', 'libfile_redirect_hook.so', '
         self.record(fingerprint)
         result = self.rebuild()
         self.assertEqual(result['data'], str(self.pack.resolve()))
-        updated = json.loads(self.manifest.read_text())
+        updated = json.loads(self.manifest.read_text(encoding='utf-8'))
         self.assertNotIn('player_api_revision', updated)   # the interface counter is gone: app updates never rebuild
         self.assertNotIn('host_front', updated)
         self.assertEqual(updated['host'], 'host/libdmhost.so')
@@ -126,8 +126,8 @@ for name in ('libhook_impl.so', 'libmain_hook.so', 'libfile_redirect_hook.so', '
         self.assert_preserved(manifest=False)
         # 重建成功后这份档案回写进数据包：之后的工作区删除与否都无所谓了
         embedded = self.pack / 'profile' / self.title
-        self.assertEqual((embedded / 'game.tsv').read_text(), 'effective game profile with adjusted memory')
-        self.assertEqual((embedded / 'android.tsv').read_text(), 'effective android profile')
+        self.assertEqual((embedded / 'game.tsv').read_text(encoding='utf-8'), 'effective game profile with adjusted memory')
+        self.assertEqual((embedded / 'android.tsv').read_text(encoding='utf-8'), 'effective android profile')
 
     def test_the_packs_own_profile_is_used_when_the_workspace_has_none(self):
         fingerprint = self.profile(self.pack / 'profile')
@@ -142,7 +142,7 @@ for name in ('libhook_impl.so', 'libmain_hook.so', 'libfile_redirect_hook.so', '
         self.record(hashlib.sha256(b'a profile from an earlier port').hexdigest())
         result = self.rebuild()
         self.assertEqual(result['data'], str(self.pack.resolve()))
-        updated = json.loads(self.manifest.read_text())
+        updated = json.loads(self.manifest.read_text(encoding='utf-8'))
         self.assertEqual(updated['profile_h'], current)   # the manifest names the profile it was built from now
         self.assert_preserved(manifest=False)
 
@@ -161,7 +161,7 @@ for name in ('libhook_impl.so', 'libmain_hook.so', 'libfile_redirect_hook.so', '
     def test_a_pack_without_a_fingerprint_is_trusted_and_gets_one(self):
         fingerprint = self.profile(self.root / 'work' / f'{self.title}_build' / 'profile-derived')
         self.rebuild()
-        updated = json.loads(self.manifest.read_text())
+        updated = json.loads(self.manifest.read_text(encoding='utf-8'))
         self.assertEqual(updated['profile_h'], fingerprint)   # the profile the runtime was built from is recorded now
         self.assert_preserved(manifest=False)
 
@@ -219,7 +219,7 @@ for name in ('libhook_impl.so', 'libmain_hook.so', 'libfile_redirect_hook.so', '
         with patch.object(runtime_update.os, 'replace', side_effect=commit_then_cancel):
             with self.assertRaises(KeyboardInterrupt):
                 self.rebuild()
-        manifest = json.loads(self.manifest.read_text())
+        manifest = json.loads(self.manifest.read_text(encoding='utf-8'))
         self.assertEqual(manifest['host'], 'host/libdmhost.so')
         self.assert_runtime_installed()
         self.assertEqual(list(self.pack.glob('.runtime-*')), [])
@@ -233,7 +233,7 @@ for name in ('libhook_impl.so', 'libmain_hook.so', 'libfile_redirect_hook.so', '
         fingerprint = self.profile(self.root / 'work' / f'{self.title}_build' / 'profile-derived')
         self.record(fingerprint, host='.runtime-old/libdmhost.so')
         self.rebuild()
-        updated = json.loads(self.manifest.read_text())
+        updated = json.loads(self.manifest.read_text(encoding='utf-8'))
         self.assertEqual(updated['host'], 'host/libdmhost.so')
         self.assert_runtime_installed()
         self.assertFalse(old.exists())   # the generation folder is dead now
@@ -262,7 +262,7 @@ for name in ('libhook_impl.so', 'libmain_hook.so', 'libfile_redirect_hook.so', '
     def test_invalid_compiler_output_is_not_activated(self):
         fingerprint = self.profile(self.root / 'work' / f'{self.title}_build' / 'profile-derived')
         self.record(fingerprint)
-        self.build.write_text(self.build.read_text() + "\n(out / 'libdmhost.so').write_bytes(b'invalid')\n")
+        self.build.write_text(self.build.read_text(encoding='utf-8') + "\n(out / 'libdmhost.so').write_bytes(b'invalid')\n")
         with self.assertRaisesRegex(ValueError, 'ARM64'):
             self.rebuild()
         self.assert_preserved()
@@ -277,11 +277,11 @@ for name in ('libhook_impl.so', 'libmain_hook.so', 'libfile_redirect_hook.so', '
         (d / 'android.tsv').write_text('effective android profile')
         (d / 'ue_malloc.tsv').write_text('ue allocator rows')
         self.record(hashlib.sha256('effective game profile with adjusted memory'.encode()).hexdigest())
-        self.build.write_text(self.build.read_text()
-                              + "\nassert (profile / 'ue_malloc.tsv').read_text() == 'ue allocator rows'\n")
+        self.build.write_text(self.build.read_text(encoding='utf-8')
+                              + "\nassert (profile / 'ue_malloc.tsv').read_text(encoding='utf-8') == 'ue allocator rows'\n")
         self.rebuild()
         self.assert_runtime_installed()
-        self.assertEqual((self.pack / 'profile' / self.title / 'ue_malloc.tsv').read_text(), 'ue allocator rows')
+        self.assertEqual((self.pack / 'profile' / self.title / 'ue_malloc.tsv').read_text(encoding='utf-8'), 'ue allocator rows')
         self.assert_preserved(manifest=False)
 
     def test_an_old_pack_without_the_tables_gets_them_from_the_profiles_layer(self):
@@ -294,14 +294,14 @@ for name in ('libhook_impl.so', 'libmain_hook.so', 'libfile_redirect_hook.so', '
         (layer / 'ue_malloc.tsv').write_text('ue allocator rows')
         (layer / 'fps_locks.tsv').write_text('fps locks rows')
         said = []
-        self.build.write_text(self.build.read_text()
-                              + "\nassert (profile / 'ue_malloc.tsv').read_text() == 'ue allocator rows'\n"
-                              + "assert (profile / 'fps_locks.tsv').read_text() == 'fps locks rows'\n")
+        self.build.write_text(self.build.read_text(encoding='utf-8')
+                              + "\nassert (profile / 'ue_malloc.tsv').read_text(encoding='utf-8') == 'ue allocator rows'\n"
+                              + "assert (profile / 'fps_locks.tsv').read_text(encoding='utf-8') == 'fps locks rows'\n")
         runtime_update.rebuild(self.pack, jobs=1, emit=said.append)
         self.assertTrue(any('Filled ue_malloc.tsv' in line for line in said), said)
         self.assertTrue(any('Filled fps_locks.tsv' in line for line in said), said)
-        self.assertEqual((self.pack / 'profile' / self.title / 'ue_malloc.tsv').read_text(), 'ue allocator rows')
-        self.assertEqual((self.pack / 'profile' / self.title / 'fps_locks.tsv').read_text(), 'fps locks rows')
+        self.assertEqual((self.pack / 'profile' / self.title / 'ue_malloc.tsv').read_text(encoding='utf-8'), 'ue allocator rows')
+        self.assertEqual((self.pack / 'profile' / self.title / 'fps_locks.tsv').read_text(encoding='utf-8'), 'fps locks rows')
         self.assert_preserved(manifest=False)
 
     def test_a_ue_game_missing_the_table_everywhere_is_reported_and_still_rebuilds(self):
@@ -341,8 +341,8 @@ for name in ('libhook_impl.so', 'libmain_hook.so', 'libfile_redirect_hook.so', '
         self.assertEqual((runtime_dir / 'libdmhost.so').read_bytes(), built_component())
         self.assertTrue((runtime_dir / 'build.json').is_file())
         embedded = self.pack / 'profile' / self.title
-        self.assertEqual((embedded / 'game.tsv').read_text(), 'effective game profile with adjusted memory')
-        self.assertEqual((embedded / 'android.tsv').read_text(), 'effective android profile')
+        self.assertEqual((embedded / 'game.tsv').read_text(encoding='utf-8'), 'effective game profile with adjusted memory')
+        self.assertEqual((embedded / 'android.tsv').read_text(encoding='utf-8'), 'effective android profile')
         self.assertFalse((embedded / 'libdmhost.so').exists())
         self.assertFalse((embedded / 'build.json').exists())
         self.assertTrue(any(line.startswith('Profile staged:') for line in said), said)

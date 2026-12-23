@@ -19,7 +19,7 @@ class MemoryDiagnostics(unittest.TestCase):
         headers = next(ndk.glob('toolchains/llvm/prebuilt/*/sysroot/usr/include'), None) if ndk else None
         if not headers:
             self.skipTest('NDK Vulkan headers are required')
-        src = (Path(__file__).resolve().parents[1] / 'nxnative/dm/android/gfx_vk_core.c').read_text()
+        src = (Path(__file__).resolve().parents[1] / 'nxnative/dm/android/gfx_vk_core.c').read_text(encoding='utf-8')
         start = src.index('uint32_t vk_mem_type(')
         end = src.index('\n}\n', src.index('static void mem_diag_pool(')) + 3
         harness = r'''

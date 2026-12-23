@@ -47,7 +47,7 @@ class DepthStencilReadback(unittest.TestCase):
         headers = next(ndk.glob('toolchains/llvm/prebuilt/*/sysroot/usr/include'), None) if ndk else None
         if not headers:
             self.skipTest('NDK Vulkan headers are required')
-        src = TEX.read_text()
+        src = TEX.read_text(encoding='utf-8')
         cut = csrc.function(src, 'static void ds_texels(')
         with tempfile.TemporaryDirectory(prefix='nx2a-ds-') as tmp:
             c, exe = Path(tmp) / 'check.c', Path(tmp) / 'check'

@@ -122,10 +122,10 @@ class ShaderCache(unittest.TestCase):
     def test_partial_export_reused_with_failed_inventory(self):
         self.partial = True; self.export(); self.export()
         self.assertEqual(self.exports, 1)
-        receipt = json.loads((self.p.aw / 'shaders.dmsv.key').read_text())
+        receipt = json.loads((self.p.aw / 'shaders.dmsv.key').read_text(encoding='utf-8'))
         self.assertFalse(receipt['complete'])
         self.assertIn('1 failed', receipt['note'])
-        report = json.loads((self.p.aw / 'shaders.dmsv.report.json').read_text())
+        report = json.loads((self.p.aw / 'shaders.dmsv.report.json').read_text(encoding='utf-8'))
         self.assertEqual(report['failed'], [['0000000000000002', 'no output']])
         (self.p.work / 'shader/pkg/cs.bin').write_bytes(b'changed shader input')
         self.export()
@@ -177,7 +177,7 @@ class ShaderCache(unittest.TestCase):
         self.assertFalse((self.p.aw / 'shaders.dmsv.key').exists())
         self.export()
         self.assertEqual(self.exports, 2)
-        report = json.loads((self.p.aw / 'shaders.dmsv.report.json').read_text())
+        report = json.loads((self.p.aw / 'shaders.dmsv.report.json').read_text(encoding='utf-8'))
         self.assertEqual(report['failed'], [['0000000000000002', 'no output']])
 
     def test_missing_or_changed_failed_report_prevents_reuse(self):
@@ -185,7 +185,7 @@ class ShaderCache(unittest.TestCase):
         report = self.p.aw / 'shaders.dmsv.report.json'
         report.unlink(); self.export(); self.assertEqual(self.exports, 2)
         report.write_text('{}'); self.export(); self.assertEqual(self.exports, 3)
-        self.assertEqual(json.loads(report.read_text())['failed'], [['0000000000000002', 'no output']])
+        self.assertEqual(json.loads(report.read_text(encoding='utf-8'))['failed'], [['0000000000000002', 'no output']])
 
     def test_windows_bundle_fast_path_and_hash_after_metadata_change(self):
         product = self.root / 'bundle'; product.write_bytes(b'original')
@@ -247,7 +247,7 @@ class ShaderCache(unittest.TestCase):
         source = self.p.work / 'shader/pkg/cs.bin'; source.write_bytes(b'new shader source')
         def omit():
             report = self.p.aw / 'shaders.dmsv.partial.report.json'
-            data = json.loads(report.read_text()); data['expected'].append(['0000000000000002', 5])
+            data = json.loads(report.read_text(encoding='utf-8')); data['expected'].append(['0000000000000002', 5])
             report.write_text(json.dumps(data))
         self.during_export = omit
         with self.assertRaises(pipeline.BuildError): self.export()

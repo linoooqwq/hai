@@ -22,7 +22,7 @@ class LayoutCache(unittest.TestCase):
         headers = next(ndk.glob('toolchains/llvm/prebuilt/*/sysroot/usr/include'), None) if ndk else None
         if not headers:
             self.skipTest('NDK Vulkan headers are required')
-        src = (DM / 'android/gfx_vk_shader.c').read_text()
+        src = (DM / 'android/gfx_vk_shader.c').read_text(encoding='utf-8')
         helper = csrc.function(src, 'static VkDescriptorSetLayout shader_layout(')
         code = r'''
 #include <assert.h>

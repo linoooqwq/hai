@@ -27,7 +27,18 @@ object AgentContext {
 
     fun containsAny(text: String, words: Set<String>): Boolean {
         val normalized = text.lowercase()
-        return words.any { normalized.contains(it.lowercase()) }
+        return words.any { word ->
+            val lower = word.lowercase()
+            // ASCII words match on word boundaries ("ram" must not hit "program");
+            // Chinese words have no word boundaries and stay substring matches.
+            if (lower.all { it.code < 128 }) {
+                // Common inflections ("crash" -> "crashed"/"crashes") stay matched
+                // without letting a short word hit the middle of another word.
+                Regex("\\b${Regex.escape(lower)}(?:s|es|ed|d|ing)?\\b").containsMatchIn(normalized)
+            } else {
+                normalized.contains(lower)
+            }
+        }
     }
 
     fun boundedLayers(files: List<Pair<AgentMemoryLayer, File>>, maxChars: Int): String {
@@ -44,15 +55,39 @@ object AgentContext {
         return blocks.joinToString("\n")
     }
 
-    fun nearLimit(tokens: Long, window: Long, threshold: Double = 0.85): Boolean =
-        window > 0 && tokens >= (window * threshold).toLong()
+    fun nearLimit(tokens: Long, window: Long, threshold: Double = 0.85): Boolean {
+        // An out-of-range threshold is a configuration mistake: fail closed
+        // (assume the limit is near) instead of silently disabling the summary.
+        if (threshold.isNaN() || threshold <= 0.0 || threshold > 1.0) return true
+        return window > 0 && tokens >= (window * threshold).toLong()
+    }
 
     /** A compact local summary that does not require another model request. */
     fun taskSummary(text: String, maxChars: Int = 1200): String {
+        val limit = maxChars.coerceAtLeast(0)
         val lines = text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
-        val selected = (lines.filter { it.startsWith("#") || it.startsWith("[") } + lines.takeLast(8))
-            .distinct()
-        return selected.joinToString("\n").take(maxChars.coerceAtLeast(0))
+        val tail = lines.takeLast(8)
+        val headings = lines.filter { it.startsWith("#") || it.startsWith("[") }
+        // The tail is the newest evidence: reserve its budget first, then let
+        // the headings fill only what is left.
+        val chosenTail = mutableListOf<String>()
+        for (line in tail.asReversed()) {
+            if (line in chosenTail) continue
+            val candidate = (listOf(line) + chosenTail).joinToString("\n")
+            if (candidate.length > limit) break
+            chosenTail.add(0, line)
+        }
+        if (chosenTail.isEmpty() && tail.isNotEmpty() && limit > 0) {
+            chosenTail += tail.last().take(limit)
+        }
+        val chosenHead = mutableListOf<String>()
+        for (line in headings) {
+            if (line in chosenTail || line in chosenHead) continue
+            val candidate = (chosenHead + line + chosenTail).joinToString("\n")
+            if (candidate.length > limit) break
+            chosenHead += line
+        }
+        return (chosenHead + chosenTail).joinToString("\n").take(limit)
     }
 
     private fun safeName(value: String): String =

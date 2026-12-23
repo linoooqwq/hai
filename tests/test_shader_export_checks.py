@@ -56,7 +56,7 @@ class ExportChecks(unittest.TestCase):
         (self.root / 'pkg').mkdir()
 
     def translate(self, argv, **kwargs):
-        self.calls += 1; jobs = json.loads(Path(argv[2]).read_text()); dest = Path(argv[3])
+        self.calls += 1; jobs = json.loads(Path(argv[2]).read_text(encoding='utf-8')); dest = Path(argv[3])
         affected = self.bad_key is None or any(job['key'] == self.bad_key for job in jobs)
         if affected and self.behavior == 'launch-failed': raise OSError('translator unavailable')
         bad = 0
@@ -122,7 +122,7 @@ class ExportChecks(unittest.TestCase):
             self.run_export()
         with dmsv.Bundle(self.out) as bundle:
             self.assertEqual([e[0] for e in bundle.entries], [2])
-        report = json.loads(self.report.read_text())
+        report = json.loads(self.report.read_text(encoding='utf-8'))
         self.assertEqual(report['failed'], [['0000000000000001', 'unsupported half-pack signature']])
 
     @unittest.skipUnless(shutil.which('glslc'), 'requires NDK glslc on PATH')
@@ -148,14 +148,14 @@ void main(){d.smallest=min(d.a.x,d.a.y);d.packed=packHalf2x16(d.a);}
     def test_normal_per_shader_failure_keeps_best_effort_export(self):
         self.behavior = 'partial'; self.second_shader = True
         self.run_export()
-        report = json.loads(self.report.read_text())
+        report = json.loads(self.report.read_text(encoding='utf-8'))
         self.assertEqual(report['expected'], [['0000000000000001',5], ['0000000000000002',5]])
         self.assertEqual(report['failed'], [['0000000000000002','no output']])
         with dmsv.Bundle(str(self.out)) as bundle:
             self.assertEqual([e[0] for e in bundle.entries], [1])
 
     def assert_failed(self, key, reason, emitted):
-        report = json.loads(self.report.read_text())
+        report = json.loads(self.report.read_text(encoding='utf-8'))
         self.assertEqual([row[0] for row in report['failed']], [key])
         self.assertIn(reason, report['failed'][0][1])
         self.assertIn('[RED] ' + key, self.log.getvalue())
@@ -217,7 +217,7 @@ void main(){d.smallest=min(d.a.x,d.a.y);d.packed=packHalf2x16(d.a);}
     def test_export_reports_exact_expected_inventory(self):
         self.run_export()
         self.assertTrue(self.report.is_file())
-        report = json.loads(self.report.read_text())
+        report = json.loads(self.report.read_text(encoding='utf-8'))
         self.assertEqual(report['expected'], [['0000000000000001', 5]])
         self.assertEqual(report['failed'], [])
         with dmsv.Bundle(str(self.out)) as b:

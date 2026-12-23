@@ -23,7 +23,7 @@ def main():
     if not a.serial.startswith('emulator-'): p.error('requires a dedicated emulator')
     a.out.mkdir(parents=True,exist_ok=True); os.environ['ANDROID_HOME']=str(a.sdk)
     dm=ROOT/'nxnative/dm'; host='darwin-x86_64' if sys.platform=='darwin' else 'linux-x86_64'
-    source=(dm/'host/hle_swkbd.c').read_text(); start=source.index('enum { ARG_HEADER'); end=source.index('\nHLE', start)
+    source=(dm/'host/hle_swkbd.c').read_text(encoding='utf-8'); start=source.index('enum { ARG_HEADER'); end=source.index('\nHLE', start)
     (a.out/'swkbd_core.inc').write_text(source[start:end])
     cc=a.ndk/'toolchains/llvm/prebuilt'/host/'bin/clang'
     lib=a.out/'libdmhost.so'

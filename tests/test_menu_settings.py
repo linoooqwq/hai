@@ -59,19 +59,19 @@ class MenuSettingsStorage(unittest.TestCase):
         (self.dir / 'settings.txt').write_text(f'foo=1\n{long_line}fps=0\nbaz=2\n')
         r = self.set_fps(3)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual((self.dir / 'settings.txt').read_text(),
+        self.assertEqual((self.dir / 'settings.txt').read_text(encoding='utf-8'),
                          f'foo=1\n{long_line}fps=3\nbaz=2\n')
 
     def test_missing_trailing_newline_is_repaired_when_appending(self):
         (self.dir / 'settings.txt').write_text('foo=1')
         self.assertEqual(self.set_fps(5).returncode, 0)
-        self.assertEqual((self.dir / 'settings.txt').read_text(), 'foo=1\nfps=5\n')
+        self.assertEqual((self.dir / 'settings.txt').read_text(encoding='utf-8'), 'foo=1\nfps=5\n')
 
     def test_no_leftover_temp_file_after_success(self):
         (self.dir / 'settings.txt').write_text('fps=0\n')
         self.assertEqual(self.set_fps(1).returncode, 0)
         self.assertFalse((self.dir / 'settings.txt.new').exists())
-        self.assertEqual((self.dir / 'settings.txt').read_text(), 'fps=1\n')
+        self.assertEqual((self.dir / 'settings.txt').read_text(encoding='utf-8'), 'fps=1\n')
 
     def test_failed_write_keeps_original(self):
         """The temp path occupied -> fopen(tmp) fails -> the original stays byte-identical."""
@@ -80,8 +80,8 @@ class MenuSettingsStorage(unittest.TestCase):
         file_path.write_text(original)
         (self.dir / 'settings.txt.new').mkdir()
         self.set_fps(9)
-        self.assertEqual(file_path.read_text(), original)   # nothing truncated or lost
-        self.assertNotIn('fps=9', file_path.read_text())
+        self.assertEqual(file_path.read_text(encoding='utf-8'), original)   # nothing truncated or lost
+        self.assertNotIn('fps=9', file_path.read_text(encoding='utf-8'))
 
     @unittest.skipIf(hasattr(os, 'geteuid') and os.geteuid() == 0, 'root ignores file permissions')
     def test_unreadable_file_is_never_overwritten(self):
@@ -93,7 +93,7 @@ class MenuSettingsStorage(unittest.TestCase):
             self.set_fps(9)
         finally:
             file_path.chmod(0o644)
-        self.assertEqual(file_path.read_text(), original)
+        self.assertEqual(file_path.read_text(encoding='utf-8'), original)
 
     def test_value_persists_to_a_fresh_process(self):
         self.assertEqual(self.set_fps(1).returncode, 0)
@@ -103,7 +103,7 @@ class MenuSettingsStorage(unittest.TestCase):
         (self.dir / 'settings.txt').write_text('fps=0\n')
         r = self.run_harness('cycle', '4')   # set 4 then get in the same process
         self.assertEqual(r.stdout.strip(), '4')   # the cache published the save immediately
-        self.assertEqual((self.dir / 'settings.txt').read_text(), 'fps=4\n')
+        self.assertEqual((self.dir / 'settings.txt').read_text(encoding='utf-8'), 'fps=4\n')
 
 
 if __name__ == '__main__':

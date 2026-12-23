@@ -25,7 +25,7 @@ class BCDecode(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         lib = Path(cls.tmp.name) / 'bc.so'
-        source = (ROOT / 'nxnative/dm/android/gfx_vk_tex.c').read_text()
+        source = (ROOT / 'nxnative/dm/android/gfx_vk_tex.c').read_text(encoding='utf-8')
         adapter = csrc.between(source, 'static void bc_decode(', 'static pthread_mutex_t g_fmt_mu')
         wrapper = Path(cls.tmp.name) / 'adapter.c'
         wrapper.write_text('#include <stdint.h>\n#include <stdlib.h>\n#include "nvn_bc.h"\n'

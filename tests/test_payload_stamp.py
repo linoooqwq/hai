@@ -21,17 +21,17 @@ class PayloadStampTest(unittest.TestCase):
             source.parent.mkdir(parents=True)
             source.write_bytes(b'old')
             assets.payload_archive(work, apk)
-            before = (apk / 'payload-stamp').read_text()
+            before = (apk / 'payload-stamp').read_text(encoding='utf-8')
             source.write_bytes(b'new')
             assets.payload_archive(work, apk)
-            after = (apk / 'payload-stamp').read_text()
+            after = (apk / 'payload-stamp').read_text(encoding='utf-8')
             self.assertNotEqual(before, after)
             # a hook that is staged after the first pack is in the archive too
             hook = work / 'tool/tools/adrenotools/libhook_impl.so'
             hook.parent.mkdir(parents=True)
             hook.write_bytes(b'hook')
             assets.payload_archive(work, apk)
-            self.assertNotEqual(after, (apk / 'payload-stamp').read_text())
+            self.assertNotEqual(after, (apk / 'payload-stamp').read_text(encoding='utf-8'))
             with tarfile.open(apk / 'payload.pkg', 'r:gz') as tar:
                 self.assertIn('tool/tools/adrenotools/libhook_impl.so', tar.getnames())
 

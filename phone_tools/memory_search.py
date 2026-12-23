@@ -539,7 +539,9 @@ class Index:
         self.avg_length = 1.0
         self.vectors = array("b")
         self.chunk_doc: list[int] = []
-        self.fingerprint: dict[str, float] = {}
+        self.fingerprint: dict[str, str] = {}
+        # path -> [mtime_ns, size]: the cheap fast path checked before hashing.
+        self.fingerprint_stat: dict[str, list[int]] = {}
 
     # ---- building ----
 
@@ -606,6 +608,7 @@ class Index:
             "dims": self.model.dims if self.model else 0,
             "scale": self.model.scale if self.model else 127.0,
             "fingerprint": self.fingerprint,
+            "fingerprint_stat": self.fingerprint_stat,
             "sources": sorted(self.fingerprint),
             "model": bool(self.model),
         }
@@ -632,6 +635,7 @@ class Index:
         index.avg_length = header["avg_length"]
         index.chunk_doc = header["chunk_doc"]
         index.fingerprint = header.get("fingerprint", {})
+        index.fingerprint_stat = header.get("fingerprint_stat", {})
         index.vectors = array("b")
         index.vectors.frombytes((out_dir / "vectors.bin").read_bytes())
         return index
@@ -989,6 +993,18 @@ def fingerprint_of(paths: list[Path]) -> dict[str, str]:
     return out
 
 
+def stat_signature(paths: list[Path]) -> dict[str, list[int]]:
+    """Cheap (mtime_ns, size) signature used to skip hashing unchanged sources."""
+    out: dict[str, list[int]] = {}
+    for path in paths:
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        out[str(path)] = [stat.st_mtime_ns, stat.st_size]
+    return out
+
+
 MEMORY_LAYERS = ("global", "device", "game", "fault", "temporary")
 
 
@@ -1047,19 +1063,43 @@ def load_context(workspace: Path, layers: list[str] | tuple[str, ...] = ("global
 
 def context_near_limit(tokens: int, window: int, threshold: float = 0.85) -> bool:
     """Whether a session should save a compact task summary before the next turn."""
+    # An out-of-range threshold is a configuration mistake: fail closed (assume
+    # the limit is near) instead of silently disabling the summary.
+    if not math.isfinite(threshold) or threshold <= 0 or threshold > 1:
+        return True
     return window > 0 and tokens >= int(window * threshold)
 
 
 def task_summary(text: str, max_chars: int = 1200) -> str:
-    """Keep headings and the tail of a transcript without sending the transcript onward."""
+    """Keep headings and the tail of a transcript without sending the transcript onward.
+
+    The tail is the newest evidence, so its budget is reserved first and the
+    headings only fill what is left; a long heading list can no longer crowd
+    the tail out.
+    """
+    limit = max(0, max_chars)
     lines = [line.strip() for line in text.splitlines() if line.strip()]
-    chosen = []
-    for line in lines:
-        if line.startswith("#") or line.startswith("["):
-            chosen.append(line)
-    chosen += lines[-8:]
-    unique = list(dict.fromkeys(chosen))
-    return "\n".join(unique)[:max_chars]
+    tail = lines[-8:]
+    headings = [line for line in lines if line.startswith("#") or line.startswith("[")]
+    chosen_tail: list[str] = []
+    for line in reversed(tail):
+        if line in chosen_tail:
+            continue
+        candidate = "\n".join([line] + chosen_tail)
+        if len(candidate) > limit:
+            break
+        chosen_tail = [line] + chosen_tail
+    if not chosen_tail and tail and limit > 0:
+        chosen_tail = [tail[-1][:limit]]
+    chosen_head: list[str] = []
+    for line in headings:
+        if line in chosen_tail or line in chosen_head:
+            continue
+        candidate = "\n".join(chosen_head + [line] + chosen_tail)
+        if len(candidate) > limit:
+            break
+        chosen_head.append(line)
+    return "\n".join(chosen_head + chosen_tail)[:limit]
 
 
 def write_task_summary(path: Path, text: str, max_chars: int = 1200) -> None:
@@ -1115,7 +1155,9 @@ def build(index_dir: Path, model_dir: Path | None, public_dir: Path | None,
         index.add(spec)
     index.encode_chunks()
     index.finish()
-    index.fingerprint = fingerprint_of(source_files(public_dir, issues, player_dir))
+    sources = source_files(public_dir, issues, player_dir)
+    index.fingerprint = fingerprint_of(sources)
+    index.fingerprint_stat = stat_signature(sources)
     index.save(index_dir)
     print(f"index: {len(index.docs)} documents, {len(index.chunk_doc)} chunks, "
           f"{len(index.df)} tokens"
@@ -1129,15 +1171,38 @@ def needs_rebuild(index_dir: Path, sources: list[Path]) -> bool:
     The sources are the ones the index was built from, unless the caller named
     new ones - a search that says nothing about where the corpus is must not
     throw the index away.
+
+    mtime+size is the fast path: when every source still has the recorded
+    signature the content hashes are not recomputed. Only a changed signature
+    falls through to hashing.
     """
     try:
         header = json.loads((index_dir / "index.json").read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return True
-    old = header.get("fingerprint", {})
+    old_fp = header.get("fingerprint", {})
+    old_stat = header.get("fingerprint_stat")
+    # Older indexes stored the mtime as a float per source, and the first hash
+    # indexes had no stat signature. Treat either as stale so it is rebuilt
+    # once with the current content-hash + stat format.
+    if (not isinstance(old_fp, dict) or not old_fp
+            or any(not isinstance(value, str) for value in old_fp.values())
+            or not isinstance(old_stat, dict) or not old_stat):
+        return True
     if not sources:
         sources = [Path(p) for p in header.get("sources", [])]
-    return old != fingerprint_of(sources)
+    current_stat = stat_signature(sources)
+    if current_stat == old_stat:
+        return False
+    current_fp = fingerprint_of(sources)
+    if current_fp != old_fp:
+        return True
+    # Content is unchanged (only mtime/size moved, e.g. a touch): refresh the
+    # fast-path signature in the index so the next search skips hashing again.
+    header["fingerprint_stat"] = current_stat
+    write_atomic(index_dir / "index.json",
+                 json.dumps(header, ensure_ascii=False).encode("utf-8"))
+    return False
 
 
 # -------------------------------------------------------------------- cli ---

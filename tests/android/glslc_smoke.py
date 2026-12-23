@@ -27,7 +27,7 @@ def main():
     if not args.serial.startswith('emulator-'): parser.error('use a dedicated ARM64 emulator')
     args.out.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix='glslc-smoke-', dir=args.out))
-    source = (ROOT / 'nxnative/dm/host/hle_glslc.c').read_text()
+    source = (ROOT / 'nxnative/dm/host/hle_glslc.c').read_text(encoding='utf-8')
     capture = source[source.index('static void capture('):source.index('// The GPU code version')]
     c = root / 'fixture.c'
     c.write_text('''#include <stdint.h>
@@ -82,7 +82,7 @@ int main(void) {
     with patch.object(pipeline.nsp, 'run', side_effect=fixture_build), patch.object(pipeline, 'Adb', TrackedAdb):
         p.device_glslc()
     assert (p.game / 'glslc_capture' / name).read_bytes() == data
-    assert 'saved a run-time compile output' in (p.logs / 'android_glslc.log').read_text()
+    assert 'saved a run-time compile output' in (p.logs / 'android_glslc.log').read_text(encoding='utf-8')
     adb = Adb(args.adb, args.serial)
     assert len(remote_dirs) == 1
     assert adb.shell(f'test ! -e {remote_dirs[0]} && echo clean').strip() == 'clean'

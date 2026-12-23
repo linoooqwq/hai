@@ -15,7 +15,7 @@ ROOT=Path(__file__).resolve().parents[1]
 @unittest.skipUnless(shutil.which('cc'), 'host C compiler required')
 class TextureSwizzle(unittest.TestCase):
     def test_view_override_format_mapping_and_attachment_identity(self):
-        source=(ROOT/'nxnative/dm/android/gfx_vk_tex.c').read_text()
+        source=(ROOT/'nxnative/dm/android/gfx_vk_tex.c').read_text(encoding='utf-8')
         helper=csrc.between(source, 'static VkComponentSwizzle swz_comp', '__thread VkFormat vk_view_fmt')
         code=r'''
 #include <vulkan/vulkan_core.h>

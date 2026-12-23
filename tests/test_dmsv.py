@@ -380,7 +380,7 @@ int main(int argc, char **argv) {   // each shader: key, stage, words, FNV-1a 64
 @unittest.skipUnless(host_cc.ubsan(), 'a host C compiler with UBSan (libubsan) is required')
 class ReflectionOffset(unittest.TestCase):
     def test_large_bounded_reflection_uses_wide_pointer_offset(self):
-        source = (REPO / 'nxnative/dm/android/gfx_vk_shader.c').read_text()
+        source = (REPO / 'nxnative/dm/android/gfx_vk_shader.c').read_text(encoding='utf-8')
         expression = re.search(r's->c1 = r \+ ([^;]+);', source).group(1)
         code = '''#include <stdint.h>
 #include <stddef.h>

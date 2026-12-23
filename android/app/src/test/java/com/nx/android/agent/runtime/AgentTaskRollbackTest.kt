@@ -115,7 +115,7 @@ class AgentTaskRollbackTest {
     }
 
     @Test
-    fun `single attempt snapshot restores direct edits without pre-finalizing`() {
+    fun `single attempt snapshot restores direct edits once attempt output is recorded`() {
         val root = Files.createTempDirectory("attempt-direct").toFile()
         try {
             val source = sourceRoot(root)
@@ -125,9 +125,35 @@ class AgentTaskRollbackTest {
             assertTrue(store.beginAttempt("task", 1, listOf("existing.txt", "fresh.txt"), state))
             existing.writeText("attempt edit")
             source.resolve("fresh.txt").writeText("new content")
+            // The build-start refresh records the attempt output hash; without it a new
+            // file is never deleted (see the unrefreshed-new-file test below).
+            assertTrue(store.beginAttempt("task", 1, listOf("existing.txt", "fresh.txt"), state))
             assertTrue(store.restoreAttempt("task", 1, state))
             assertEquals("original", existing.readText())
             assertFalse(source.resolve("fresh.txt").exists())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `new file without a recorded attempt hash is not deleted`() {
+        val root = Files.createTempDirectory("attempt-unrecorded-new").toFile()
+        try {
+            val source = sourceRoot(root)
+            val store = AgentTaskStore(workspace(root), source)
+            val state = JSONObject()
+            val created = source.resolve("fresh.txt")
+            assertTrue(store.beginAttempt("task", 1, listOf("fresh.txt"), state))
+            created.writeText("attempt output")
+            created.writeText("independent edit")
+            // expectedRecorded is still false: there is no attempt-time hash to verify
+            // the content against, so the deletion must be refused.
+            assertFalse(store.restoreAttempt("task", 1, state))
+            assertEquals("independent edit", created.readText())
+            val conflict = state.getJSONObject("attempts").getJSONObject("1")
+                .getJSONArray("restoreConflicts")
+            assertEquals("fresh.txt", conflict.getString(0))
         } finally {
             root.deleteRecursively()
         }

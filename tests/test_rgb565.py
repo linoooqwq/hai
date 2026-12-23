@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 @unittest.skipUnless(shutil.which('cc'), 'host C compiler required')
 class Packed565(unittest.TestCase):
     def test_rgb_and_bgr_channel_order(self):
-        source = (ROOT / 'nxnative/dm/android/gfx_vk_tex.c').read_text()
+        source = (ROOT / 'nxnative/dm/android/gfx_vk_tex.c').read_text(encoding='utf-8')
         table = csrc.between(source, 'enum { K_NONE', 'static vkfmt_t g_fmt')
         code = r'''
 #include <assert.h>

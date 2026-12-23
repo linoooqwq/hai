@@ -18,7 +18,7 @@ class CopyBack(unittest.TestCase):
         headers = next(ndk.glob('toolchains/llvm/prebuilt/*/sysroot/usr/include'), None) if ndk else None
         if not headers:
             self.skipTest('NDK Vulkan headers are required')
-        core = (Path(__file__).resolve().parents[1] / 'nxnative/dm/android/gfx_vk_core.c').read_text()
+        core = (Path(__file__).resolve().parents[1] / 'nxnative/dm/android/gfx_vk_core.c').read_text(encoding='utf-8')
         function = csrc.function(core, 'static void pools_readback_barrier(VkCommandBuffer cb) {')
         harness = r'''
 #define VK_NO_PROTOTYPES
@@ -52,9 +52,9 @@ int main(void) {
     @unittest.skipUnless(host_cc.posix(), 'a POSIX host C compiler is required (<sys/mman.h>, pthread, setenv)')
     def test_protected_pools(self):
         dm = Path(__file__).resolve().parents[1] / 'nxnative/dm'
-        dirty = (dm / 'gfx/nvn/nvn_dirty.c').read_text()
+        dirty = (dm / 'gfx/nvn/nvn_dirty.c').read_text(encoding='utf-8')
         dirty = '\n'.join(s for s in dirty.splitlines() if not s.startswith('#include'))
-        core = (dm / 'android/gfx_vk_core.c').read_text()
+        core = (dm / 'android/gfx_vk_core.c').read_text(encoding='utf-8')
         start = core.index('static void pools_copy_back(const struct vksub *s) {')
         copy_back = csrc.function(core, 'static void pools_copy_back(const struct vksub *s) {')
         if 'static uint64_t pool_merge_back(' in core:

@@ -651,6 +651,9 @@ class AgentConversationState @Inject constructor(
                 flushThoughts(thoughts)
                 conversation.end()
                 publish()
+                // A round can create or change a task: keep the task list current
+                // while the panel stays open, instead of waiting for a reopen.
+                refreshTasks()
             }
         }
     }
