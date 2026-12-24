@@ -14,6 +14,9 @@ tabs — **Library** and **Build** — exactly like the Android app's home.
   decide). The 2026-11-28 decision to ship one thick AppImage recorded below was reversed
   after the profiles-import flow came back: the package line builds all four today, and
   [packaging/arm-linux/README.md](../packaging/arm-linux/README.md) documents them.
+- **Windows is not a supported platform.** The launcher starts games through POSIX shell
+  entries (`run.sh`), executable bits, process groups and `fcntl`; its POSIX-only tests
+  skip on Windows.
 - **Target: a plain ARM64 Linux machine.** The DroidDeck tablet's Droidspaces container
   is one of those (a bare Linux userland) and needs no special casing: the launcher is an
   ordinary desktop app, reads and writes its XDG paths directly, and starts games with

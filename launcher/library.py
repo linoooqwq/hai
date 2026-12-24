@@ -22,6 +22,10 @@ MANIFEST = 'nx2a-data.json'
 ICON = 'icon.png'
 WRAPPER = 'run.sh'         # the ordinary desktop entry the launcher writes; not the game itself
 GAMESCOPE_WRAPPER = 'run-gamescope.sh'   # the gamescope-session entry (Steam shortcut, DroidDeck run); not the game either
+# Data files a pack carries beside its game: never the executable when the manifest
+# does not name one.
+DATA_FILES = frozenset({MANIFEST, ICON, 'env.txt', 'settings.txt'})
+DATA_SUFFIXES = frozenset({'.json', '.png', '.txt', '.vdf'})
 
 
 @dataclass(frozen=True)
@@ -87,12 +91,16 @@ class Game:
         if self.exe_name:
             named = self.path / self.exe_name
             return named if named.is_file() else None
+        if os.name != 'posix':
+            return None   # no executable bit: never mistake the pack's data for the game
         try:
             entries = sorted(self.path.iterdir())
         except OSError:
             return None
         for entry in entries:
             if entry.name in (WRAPPER, GAMESCOPE_WRAPPER) or entry.name.startswith('.'):
+                continue
+            if entry.name in DATA_FILES or entry.suffix.lower() in DATA_SUFFIXES:
                 continue
             if entry.is_file() and os.access(entry, os.X_OK):
                 return entry

@@ -117,9 +117,10 @@ class PackProfileTest(unittest.TestCase):
         if 'NX2A_HOST_OS' not in self._env:
             self._env['NX2A_HOST_OS'] = os.environ.get('NX2A_HOST_OS')
         os.environ.pop('NX2A_HOST_OS', None)
-        with patch.object(toolchain, 'find_ndk', return_value=(Path('/ndk'), None)):
+        ndk = self.tmp / 'ndk'
+        with patch.object(toolchain, 'find_ndk', return_value=(ndk, None)):
             args = ru.build_args(self.tid, Path('/out/host'), 4)
-        self.assertEqual(args[args.index('--ndk') + 1], '/ndk')
+        self.assertEqual(args[args.index('--ndk') + 1], str(ndk))
         self.assertIn('--play', args)
         self.assertIn('--release', args)
 

@@ -2,6 +2,7 @@
 import os
 import pathlib
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -69,7 +70,7 @@ class ExternalDisplayTest(unittest.TestCase):
             so.write_bytes(b'ELF fixture')
             dex.write_bytes(b'dex fixture')
             tool = ROOT / 'nxnative/dm/android/apk/mkapk.py'
-            base = ['python3', str(tool), str(so)]
+            base = [sys.executable, str(tool), str(so)]
             subprocess.run([*base, str(root / 'default.apk'), str(key)], check=True, capture_output=True)
             with zipfile.ZipFile(root / 'default.apk') as z:
                 self.assertNotIn('classes.dex', z.namelist())

@@ -22,6 +22,11 @@ The interface is **Qt (PySide6)** on the system's python3: Debian/Ubuntu
 `apt install python3-pyside6` (or `python3 -m pip install PySide6`). A second start does
 nothing while one runs (a flock in the config directory).
 
+**Platform**: the launcher is an **ARM Linux** application. Windows is not a supported
+platform: it starts games through POSIX shell entries (`run.sh`), relies on executable
+bits, POSIX process groups for cancel and `fcntl` for the single-instance lock. Its
+POSIX-only tests are skipped on Windows.
+
 The window draws its own chrome on one dark ground: the bar at the top — the
 brand left, the segmented pages capsule dead centre (Library and Build, each
 with its icon, the chosen one a cream pill), the settings gear and the three

@@ -1,6 +1,7 @@
 """How a game is started: the script, and the executable it runs."""
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -88,6 +89,7 @@ class Script(unittest.TestCase):
             # and run.sh was written alongside, current
             self.assertTrue((game.path / library.WRAPPER).is_file())
 
+    @unittest.skipUnless(os.name == 'posix' and shutil.which('sh'), 'needs a POSIX shell')
     def test_the_gamescope_entry_runs_the_game_with_its_session_env(self):
         """End to end on a stub: the game sees the gamescope session environment, and the
         FROG fallback follows ENABLE_GAMESCOPE_WSI's actual state."""
@@ -122,6 +124,7 @@ class Script(unittest.TestCase):
             seen = (game.path / 'seen.txt').read_text(encoding='utf-8')
             self.assertIn('DISABLE_GAMESCOPE_WSI=1', seen)
 
+    @unittest.skipUnless(os.name == 'posix' and shutil.which('sh'), 'needs a POSIX shell')
     def test_the_ordinary_entry_runs_the_game_without_a_pinned_driver(self):
         """End to end on a stub: the ordinary entry leaves the video driver to SDL."""
         with tempfile.TemporaryDirectory() as root:
@@ -149,6 +152,7 @@ class Script(unittest.TestCase):
             self.assertIn('exe="$dir"/host/dmhost', text)
             self.assertNotIn('exe="$dir"/dmhost', text)
 
+    @unittest.skipIf(os.name == 'nt', 'Windows has no executable bit')
     def test_an_executable_written_without_the_bit_gets_it(self):
         """An earlier porter copied the host into the pack without the executable bit."""
         with tempfile.TemporaryDirectory() as root:
@@ -166,6 +170,7 @@ class Script(unittest.TestCase):
             text = launch.write_script(game).read_text(encoding='utf-8')
             self.assertIn('exe="$dir"/' + shlex.quote('my host/dm host'), text)
 
+    @unittest.skipUnless(os.name == 'posix' and shutil.which('sh'), 'needs a POSIX shell')
     def test_a_pack_without_a_modules_folder_is_refused(self):
         with tempfile.TemporaryDirectory() as root:
             game = make_game(root)
@@ -175,6 +180,7 @@ class Script(unittest.TestCase):
             self.assertEqual(out.returncode, 1)
             self.assertIn('no mods folder', out.stderr)
 
+    @unittest.skipUnless(os.name == 'posix' and shutil.which('sh'), 'needs a POSIX shell')
     def test_the_script_runs_the_executable_with_the_modules_folder(self):
         """End to end on a stub: the script's own arguments, as the host receives them."""
         with tempfile.TemporaryDirectory() as root:
@@ -223,6 +229,7 @@ class TheExecutable(unittest.TestCase):
             script.chmod(0o755)
             self.assertIsNone(game.exe_path)
 
+    @unittest.skipUnless(os.name == 'posix' and shutil.which('sh'), 'needs a POSIX shell')
     def test_a_game_without_an_executable_cannot_be_started(self):
         with tempfile.TemporaryDirectory() as root:
             game = make_game(root, with_exe=False)
@@ -242,6 +249,7 @@ class TheExecutable(unittest.TestCase):
             self.assertEqual(kwargs['env']['DM_ROOT'], str(game.path))
             self.assertEqual(kwargs['cwd'], str(game.path))
 
+    @unittest.skipUnless(os.name == 'posix' and shutil.which('sh'), 'needs a POSIX shell')
     def test_start_end_to_end_through_the_script(self):
         """The whole path on a stub: start() → the entry script → the host with the
         modules folder as argv[1] and DM_ROOT on the pack."""
@@ -271,7 +279,7 @@ class RunLogs(unittest.TestCase):
         logs = launch.log_dir()
         logs.mkdir(parents=True, exist_ok=True)
         log = logs / f'{title_id}-{name}-{stamp}.log'
-        log.write_text(f'run of {stamp}\n', encoding='utf-8')
+        log.write_bytes(f'run of {stamp}\n'.encode('utf-8'))
         if mtime is not None:
             os.utime(log, (mtime, mtime))
         return log
