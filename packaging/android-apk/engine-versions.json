@@ -20,12 +20,12 @@
   "prompts": {
     "version": "nx2a-agent-prompts-v1",
     "paths": ["AGENTS.md", "agent/dot-pi/agent/agents/gamespec.md"],
-    "sha256": "dded44a3738ec675d7f6baf7980a4e96310530f88ee607c7adec76c25d7f7f72"
+    "sha256": "f90e57c2a199e697a4763e91106a41e00916bec41eedb4899501632f501da738"
   },
   "skills": {
     "version": "nx2a-agent-skills-v1",
     "paths": ["agent/dot-agents/skills"],
-    "sha256": "20bd60614290ec2c6fb0ccc7d3e6ea12ec4074539f39030ec98b0cd7ffe68796"
+    "sha256": "1a2d8386a9d860ea09b63be7bde545d423d3c0e67351a51409ba8cf265ed68c2"
   },
   "knowledgeBase": {
     "version": "nx2a-agent-knowledge-v1",
