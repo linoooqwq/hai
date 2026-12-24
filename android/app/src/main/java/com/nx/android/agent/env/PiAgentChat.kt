@@ -174,18 +174,9 @@ class PiAgentChat @Inject constructor(
     /** 一轮的状态：这一轮的事件口、这一轮的回答与账。 */
     private class TurnState {
         val events = Channel<EngineEvent>(Channel.UNLIMITED)
-        val ledger = TurnLedger()
+        val ledger = PiStreamUsage(chargeOutput = true)
         val answer = StringBuilder()
         @Volatile var settled = false
-    }
-
-    /** 分诊器的账：这一轮占用了多少上下文、生成了多少 token。 */
-    private class TurnLedger {
-        var context: Long = 0L
-        var output: Long = 0L
-        var endOutput: Long = 0L
-        fun reset() { context = 0L; output = 0L; endOutput = 0L }
-        val tokens: Long get() = if (output > 0L) output else endOutput
     }
 
     init {
@@ -573,7 +564,7 @@ class PiAgentChat @Inject constructor(
         demuxer?.cancel()
         demuxer = scope.launch {
             val backgroundAnswer = StringBuilder()
-            val backgroundLedger = TurnLedger()
+            val backgroundLedger = PiStreamUsage(chargeOutput = false)
             for (item in bus) {
                 when (item) {
                     is BusItem.Line -> route(item.text, backgroundAnswer, backgroundLedger)
@@ -605,7 +596,7 @@ class PiAgentChat @Inject constructor(
     private fun route(
         line: String,
         backgroundAnswer: StringBuilder,
-        backgroundLedger: TurnLedger,
+        backgroundLedger: PiStreamUsage,
     ) {
         val obj = runCatching { JSONObject(line) }.getOrNull() ?: return
         // 中止的回话：等它的人在那头拿
@@ -624,21 +615,12 @@ class PiAgentChat @Inject constructor(
             val turn = activeTurn
             val appTurn = engineTurnIsApp && turn != null && !turn.settled
             if (appTurn) {
-                if (parsed.output > 0L) turn.ledger.output += parsed.output
-                if (parsed.endOutput > 0L) turn.ledger.endOutput = parsed.endOutput
-                if (parsed.seen > turn.ledger.context) {
-                    turn.ledger.context = parsed.seen
-                    parsed.events.add(
-                        0,
-                        AgentEvent.UsageUpdated(occupancy(turn.ledger.context), sessionWindow, turn.ledger.output),
-                    )
-                } else if (parsed.output > 0L) {
-                    // Output grows between context readings too: stream it so the
-                    // task budget can stop a long turn before it settles.
-                    parsed.events.add(
-                        0,
-                        AgentEvent.UsageUpdated(occupancy(turn.ledger.context), sessionWindow, turn.ledger.output),
-                    )
+                // Output grows between context readings too: stream it so the
+                // task budget can stop a long turn before it settles.
+                parsed.usage?.let { usage ->
+                    turn.ledger.observe(usage, sessionTokens, sessionWindow)?.let {
+                        parsed.events.add(0, it)
+                    }
                 }
                 for (e in parsed.events) {
                     if (e is AgentEvent.TextDelta) turn.answer.append(e.text)
@@ -646,14 +628,11 @@ class PiAgentChat @Inject constructor(
                 }
             } else {
                 // 轮外：主 Agent 在没有玩家提问的时候写下的下文
-                if (parsed.seen > backgroundLedger.context) {
-                    backgroundLedger.context = parsed.seen
-                    parsed.events.add(
-                        0, AgentEvent.UsageUpdated(occupancy(backgroundLedger.context), sessionWindow),
-                    )
+                parsed.usage?.let { usage ->
+                    backgroundLedger.observe(usage, sessionTokens, sessionWindow)?.let {
+                        parsed.events.add(0, it)
+                    }
                 }
-                if (parsed.output > 0L) backgroundLedger.output += parsed.output
-                if (parsed.endOutput > 0L) backgroundLedger.endOutput = parsed.endOutput
                 for (e in parsed.events) {
                     if (e is AgentEvent.TextDelta) backgroundAnswer.append(e.text)
                     background.tryEmit(e)
@@ -695,23 +674,9 @@ class PiAgentChat @Inject constructor(
         var failed = false
         /** 这一行是一个引擎轮次里的东西（不是命令的回话）。 */
         var turnStart = false
-        /** 这一条消息看到的上下文占用（0 = 引擎没报）。 */
-        var seen = 0L
-        /** 这一条消息生成的 token。 */
-        var output = 0L
-        /** 整轮那一条生成的 token。 */
-        var endOutput = 0L
+        /** 这一行报的上下文占用与生成量（没报就是 null）。 */
+        var usage: PiUsage? = null
     }
-
-    /**
-     * 会话占了多少上下文：同一个口径的两个读数，取大的那个。
-     *
-     * [sessionTokens] 是读历史时引擎报的占用，这一轮自己看到的 [seen]（input + cacheRead +
-     * output）本来就把整段对话算在里面了——两个数相加是把会话数了两遍（读过历史再提问，
-     * 面板头部显示的是真实占用的两倍）。取大的那个：占用只涨不跌（引擎压缩旧轮次时会掉，
-     * 但那不值得在面板上抖一下）。
-     */
-    private fun occupancy(seen: Long): Long = maxOf(sessionTokens, seen)
 
     /** 总线上一行 -> App 看得懂的事。解析只做一次：轮内轮外共用这一份。 */
     private fun parse(obj: JSONObject): Parsed {
@@ -733,12 +698,9 @@ class PiAgentChat @Inject constructor(
 
             "message_update" -> {
                 p.turnStart = true
-                obj.optJSONObject("usage")?.let { usage ->
-                    // the latest call saw the whole conversation: its input + produced output
-                    // IS the current context occupancy — monotonic, never a zero snapshot
-                    p.seen = usage.optLong("input") + usage.optLong("cacheRead") +
-                        usage.optLong("output")
-                }
+                // the latest call saw the whole conversation: its input + produced output
+                // IS the current context occupancy — monotonic, never a zero snapshot
+                obj.optJSONObject("usage")?.let { usage -> p.usage = PiUsage.ofMessageUpdate(usage) }
                 val ev = obj.optJSONObject("assistantMessageEvent") ?: return p
                 when (ev.optString("type")) {
                     "text_delta" -> {
@@ -803,19 +765,15 @@ class PiAgentChat @Inject constructor(
                         ?.let { p.events.add(AgentEvent.Notification(it)) }
                 }
                 message?.optJSONObject("usage")?.let { usage ->
-                    p.seen = usage.optLong("input") + usage.optLong("cacheRead") +
-                        usage.optLong("output")
                     // 这一条消息生成了多少：这一轮的回答要报自己的消耗
-                    p.output = usage.optLong("output")
+                    p.usage = PiUsage.ofMessageEnd(usage)
                 }
             }
 
             "turn_end" -> {
                 p.turnStart = true
                 obj.optJSONObject("message")?.optJSONObject("usage")?.let { usage ->
-                    p.seen = usage.optLong("input") + usage.optLong("cacheRead") +
-                        usage.optLong("output")
-                    p.endOutput = usage.optLong("output")
+                    p.usage = PiUsage.ofTurnEnd(usage)
                 }
             }
 

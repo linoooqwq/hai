@@ -121,6 +121,24 @@ class AgentTaskTurnTest {
     }
 
     @Test
+    fun `after stop receiving TurnDone does not double-count`() {
+        val root = Files.createTempDirectory("task-stop-turn-done").toFile()
+        try {
+            val store = AgentTaskStore(root, root)
+            val task = AgentTaskTurn(store, "repair", 1000)
+            assertTrue(task.observe(AgentEvent.UsageUpdated(100, 1000, 15_000), 1001))
+            assertFalse(task.observe(AgentEvent.UsageUpdated(200, 1000, 20_000), 1002))
+            assertEquals(AgentFailure.BUDGET, task.failureCode)
+            assertTrue(task.observe(AgentEvent.TurnDone("done", 25_000), 1003))
+            val state = store.read(task.id)
+            assertEquals(20_000L, state.getLong("generatedTokens"))
+            assertEquals("stopped", state.getString("status"))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `real build entry points count as compile attempts`() {
         val root = Files.createTempDirectory("task-build-detection").toFile()
         try {
@@ -264,6 +282,58 @@ class AgentTaskTurnTest {
             val files = store.read(task.id).getJSONObject("attempts").getJSONObject("2").getJSONObject("files")
             assertFalse(files.has("generated.c"))
             assertFalse(files.has("missed.c"))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `unrelated file created during the task is not rolled back by a failed build`() {
+        val root = Files.createTempDirectory("task-build-unrelated").toFile()
+        try {
+            val source = root.resolve("source").also { it.mkdirs() }
+            source.resolve("engine.c").writeText("base")
+            val store = AgentTaskStore(root.resolve("workspace"), source)
+            val task = AgentTaskTurn(store, "repair", 1000)
+            val caseDir = source.resolve("gamespec")
+            caseDir.mkdirs()
+            val caseFile = caseDir.resolve("case-notes.md")
+            caseFile.writeText("task note")
+            assertTrue(task.observe(AgentEvent.ToolStarted(
+                AgentToolCard("build-1", "bash", "make -j4", AgentToolState.RUNNING),
+                JSONObject().put("command", "make -j4")), 1001))
+            val state = store.read(task.id)
+            val files = state.getJSONObject("attempts").getJSONObject("1").getJSONObject("files")
+            assertFalse("a new untracked file is not folded into the attempt", files.has("gamespec/case-notes.md"))
+            assertEquals(0, state.getJSONArray("changedPaths").length())
+            assertTrue(state.getJSONArray("warnings").getJSONObject(0).getString("message")
+                .contains("gamespec/case-notes.md"))
+            caseFile.writeText("edited during the build")
+            assertFalse(task.observe(AgentEvent.ToolFinished("build-1", AgentToolState.FAILED, "error: boom"), 1002))
+            assertEquals("edited during the build", caseFile.readText())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `obvious build outputs are not recorded as build evidence artifacts`() {
+        val root = Files.createTempDirectory("task-build-output-evidence").toFile()
+        try {
+            val source = root.resolve("source").also { it.mkdirs() }
+            source.resolve("engine.c").writeText("base")
+            val store = AgentTaskStore(root.resolve("workspace"), source)
+            val task = AgentTaskTurn(store, "repair", 1000)
+            val command = "make -j4 > build.log 2>&1"
+            assertTrue(task.observe(AgentEvent.ToolStarted(
+                AgentToolCard("build-1", "bash", command, AgentToolState.RUNNING),
+                JSONObject().put("command", command)), 1001))
+            source.resolve("build.log").writeText("done")
+            source.resolve("generated").mkdirs()
+            source.resolve("generated/table.o").writeText("obj")
+            assertTrue(task.observe(AgentEvent.ToolFinished("build-1", AgentToolState.DONE, "done"), 1002))
+            val evidence = store.read(task.id).getJSONArray("buildEvidence").getJSONObject(0)
+            assertEquals(0, evidence.getJSONArray("artifacts").length())
         } finally {
             root.deleteRecursively()
         }

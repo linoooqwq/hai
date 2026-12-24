@@ -109,11 +109,14 @@ class AgentTaskTurn(
                 if (build) {
                     val attemptNo = budget.compileAttempts + 1
                     val missed = unrecognizedSourceChanges()
-                    for (path in missed) {
+                    for (path in missed.untrackedNew) {
+                        warn("New file not folded into build attempt: $path", now)
+                    }
+                    for (path in missed.folded) {
                         runCatching { store.recordChangedPath(id, path, state) }
                     }
                     val snapshotted = runCatching {
-                        store.beginAttempt(id, attemptNo, (pendingAttemptFiles + missed).toList(), state)
+                        store.beginAttempt(id, attemptNo, (pendingAttemptFiles + missed.folded).toList(), state)
                     }.getOrDefault(false)
                     if (!snapshotted) {
                         return stopTurn("Could not complete pre-compile snapshot for attempt $attemptNo", now,
@@ -194,18 +197,22 @@ class AgentTaskTurn(
                 }
             }
             is AgentEvent.TurnDone -> {
+                if (stopped) {
+                    // The stop already counted the streamed total; a late TurnDone
+                    // must not add the remaining ledger amount a second time.
+                    streamedTokens = 0L
+                    return true
+                }
                 val total = event.tokens.coerceAtLeast(0L)
                 val remainder = (total - streamedTokens).coerceAtLeast(0L)
                 streamedTokens = 0L
                 budget = budget.copy(generatedTokens = budget.generatedTokens + remainder)
                 state.put("generatedTokens", budget.generatedTokens)
                 dirty = true
-                if (!stopped) {
-                    if (!budget.canStart(now)) {
-                        return stopTurn("Task budget exhausted after turn", now, AgentFailure.BUDGET)
-                    }
-                    state.put("status", "finished-unverified")
+                if (!budget.canStart(now)) {
+                    return stopTurn("Task budget exhausted after turn", now, AgentFailure.BUDGET)
                 }
+                state.put("status", "finished-unverified")
             }
             is AgentEvent.Failed -> if (!stopped) {
                 state.put("status", "failed")
@@ -490,14 +497,17 @@ class AgentTaskTurn(
     /**
      * Paths that changed since the task started but no edit heuristic recorded:
      * a shell edit written in a form the scanner does not understand, or a file
-     * changed outside the observed tools. Folding them into the build attempt
-     * gives them the same pre-build snapshot, rollback and build evidence as a
-     * tracked edit.
+     * changed outside the observed tools. Folding changes to files that were
+     * already in the task-start baseline into the build attempt gives them the
+     * same pre-build snapshot, rollback and build evidence as a tracked edit.
+     * Files created after the task started are unrelated to the attempt (case
+     * files, logs, tool-written patches, build outputs) and only get a warning.
      */
-    private fun unrecognizedSourceChanges(): List<String> {
-        val baseline = sourceBaseline ?: return emptyList()
-        val current = runCatching { store.sourceManifest() }.getOrNull() ?: return emptyList()
-        if (current.isEmpty() && baseline.isEmpty()) return emptyList()
+    private fun unrecognizedSourceChanges(): SourceChanges {
+        val baseline = sourceBaseline ?: return SourceChanges(emptyList(), emptyList())
+        val current = runCatching { store.sourceManifest() }.getOrNull()
+            ?: return SourceChanges(emptyList(), emptyList())
+        if (current.isEmpty() && baseline.isEmpty()) return SourceChanges(emptyList(), emptyList())
         val tracked = mutableSetOf<String>()
         tracked += pendingAttemptFiles
         state.optJSONObject("originals")?.keys()?.forEach { tracked += it }
@@ -511,23 +521,32 @@ class AgentTaskTurn(
                 attempts.optJSONObject(key)?.optJSONObject("files")?.keys()?.forEach { tracked += it }
             }
         }
-        val paths = linkedSetOf<String>()
+        val folded = linkedSetOf<String>()
+        val untrackedNew = linkedSetOf<String>()
         for ((path, signature) in current) {
-            if (baseline[path] != signature) paths += path
+            if (baseline[path] == signature) continue
+            if (baseline.containsKey(path)) folded += path else untrackedNew += path
         }
         for (path in baseline.keys) {
-            if (path !in current) paths += path
+            if (path !in current) folded += path
         }
-        return paths.mapNotNull { store.trackableSourcePath(it) }
-            .filter { it !in tracked }
-            .distinct()
-            .sorted()
+        return SourceChanges(
+            folded = folded.mapNotNull { store.trackableSourcePath(it) }
+                .filter { it !in tracked }
+                .distinct()
+                .sorted(),
+            untrackedNew = untrackedNew.mapNotNull { store.trackableSourcePath(it) }
+                .filter { it !in tracked }
+                .distinct()
+                .sorted(),
+        )
     }
 
     private fun recordBuildEvidence(attemptNo: Int, event: AgentEvent.ToolFinished, now: Long): Boolean {
         val attempt = state.optJSONObject("attempts")?.optJSONObject(attemptNo.toString())
         val artifacts = JSONArray()
         attempt?.optJSONObject("files")?.keys()?.forEach { path ->
+            if (isObviousBuildOutput(path)) return@forEach
             store.currentHash(path)?.let { digest ->
                 artifacts.put(JSONObject().put("path", path).put("sha256", digest))
             }
@@ -543,6 +562,15 @@ class AgentTaskTurn(
             .put("summary", bounded(event.resultSummary).first)
             .put("atMillis", now))
         return artifacts.length() > 0
+    }
+
+    private fun isObviousBuildOutput(path: String): Boolean {
+        val normalized = path.replace('\\', '/').lowercase()
+        val name = normalized.substringAfterLast('/')
+        if (normalized.split('/').any { it in OBVIOUS_BUILD_OUTPUT_DIRS }) return true
+        if (VERSIONED_SO.matches(name)) return true
+        val dot = name.lastIndexOf('.')
+        return dot > 0 && name.substring(dot + 1) in OBVIOUS_BUILD_OUTPUT_EXTENSIONS
     }
 
     private fun previousFailedAttempt(currentNo: Int): Int? {
@@ -1323,6 +1351,13 @@ class AgentTaskTurn(
         val WRAPPER_COMMANDS = setOf("env", "sudo", "time", "nohup", "command", "exec", "builtin", "nice")
         val WRAPPER_VALUE_FLAGS = setOf("-u", "-C", "-S", "-g", "-h", "-p", "-n")
         val XARGS_VALUE_FLAGS = setOf("-I", "-n", "-L", "-P", "-d", "-E", "-s")
+        val OBVIOUS_BUILD_OUTPUT_DIRS = setOf(
+            "generated", "obj", "obj64", "cmakefiles",
+        )
+        val OBVIOUS_BUILD_OUTPUT_EXTENSIONS = setOf(
+            "o", "obj", "lo", "la", "a", "d", "pyc", "pyo", "class", "log", "tmp",
+        )
+        val VERSIONED_SO = Regex(".*\\.so(\\.\\d+)*$")
         val ASSIGNMENT = Regex("[A-Za-z_][A-Za-z0-9_]*=.*")
         val PATCH_HEADER = Regex(
             "(?m)^\\*\\*\\* (?:Update|Add|Delete) File:\\s*(.+?)\\s*$|" +
@@ -1366,4 +1401,6 @@ class AgentTaskTurn(
     private data class ShellEditScan(val paths: List<String>, val warnings: List<String>)
 
     private data class RedirectScan(val cleaned: String, val outputs: List<String>, val inputs: List<String>)
+
+    private data class SourceChanges(val folded: List<String>, val untrackedNew: List<String>)
 }
