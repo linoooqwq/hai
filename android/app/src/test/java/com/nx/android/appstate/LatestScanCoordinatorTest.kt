@@ -56,7 +56,10 @@ class LatestScanCoordinatorTest {
             executor = executor,
             scan = { scans.incrementAndGet(); throw IllegalStateException("offline volume") },
             publish = {},
-            setScanning = { if (!it) finished.countDown(); synchronized(loading) { loading += it } },
+            setScanning = {
+                synchronized(loading) { loading += it }
+                if (!it) finished.countDown()
+            },
             onFailure = {},
         )
         try {
