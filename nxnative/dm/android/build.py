@@ -16,7 +16,7 @@ ap.add_argument('--out')
 ap.add_argument('--api', default='31')
 ap.add_argument('--jobs', type=int, default=os.cpu_count() or 8)
 ap.add_argument('--exe', action='store_true'); ap.add_argument('--lib', action='store_true')
-ap.add_argument('--play', action='store_true', help='also libdmplay.so: the host statically linked with the player\'s JNI entry (jni_android.c), one per game, for the app\'s :play process')
+ap.add_argument('--play', action='store_true', help='also libdmhost.so: the host statically linked with the app\'s JNI adapter (jni_android.c), one per game, for the app\'s :play process')
 ap.add_argument('--no-lsfg', action='store_true', help='build without the frame generation (NX_LSFG): the host has no lsfg/ code (the drawer then reports "not in this build")')
 ap.add_argument('--only-compile', action='store_true', help='compile every source and report errors, no link')
 ap.add_argument('--keep-going', action='store_true')
@@ -167,16 +167,16 @@ def link(args, name):
         args = ['--rsp-quoting=windows', '@' + str(rsp)]
     return subprocess.run([CC] + CC_EXTRA + args, capture_output=True, text=True, errors='replace')   # CC_EXTRA: the on-device toolchain's sysroot and runtime
 
-if a.play:   # libdmplay.so: the whole host + the JNI entry, statically linked (jni_android.c's header comment)
-    r = link(LDFLAGS + ['-shared', '-Wl,-soname,libdmplay.so', '-o', str(out / 'libdmplay.so')] + [str(o) for o in objs + pobjs + vobjs] + LIBS, 'libdmplay')
-    print(r.stderr.strip() if r.returncode else f'linked {out / "libdmplay.so"}', file=sys.stderr if r.returncode else sys.stdout)
+if a.play:   # libdmhost.so: the whole host + the app's JNI adapter, statically linked (jni_android.c) — the app's :play runtime, the same front the exported APK carries
+    r = link(LDFLAGS + ['-shared', '-Wl,-soname,libdmhost.so', '-o', str(out / 'libdmhost.so')] + [str(o) for o in objs + pobjs + vobjs] + LIBS, 'libdmhost-play')
+    print(r.stderr.strip() if r.returncode else f'linked {out / "libdmhost.so"}', file=sys.stderr if r.returncode else sys.stdout)
     if r.returncode: sys.exit(1)
     if a.release:   # the static symbol table goes too (the dynamic one stays: the JNI surface)
         _strip = (bin_ / ('llvm-strip.exe' if os.name == 'nt' else 'llvm-strip'))
         if NX2A_ARM_HOST:
             _strip = Path(_sh.which('llvm-strip') or _sh.which('llvm-strip-18') or _sh.which('strip') or _strip)
-        subprocess.run([str(_strip), '--strip-unneeded', str(out / 'libdmplay.so')], check=True)
-        print(f'stripped {out / "libdmplay.so"}: {(out / "libdmplay.so").stat().st_size // 1024} KB')
+        subprocess.run([str(_strip), '--strip-unneeded', str(out / 'libdmhost.so')], check=True)
+        print(f'stripped {out / "libdmhost.so"}: {(out / "libdmhost.so").stat().st_size // 1024} KB')
 if a.exe:
     r = link(LDFLAGS + ['-pie', '-o', str(out / 'dmhost')] + [str(o) for o in objs + vobjs] + LIBS, 'dmhost')
     print(r.stderr.strip() if r.returncode else f'linked {out / "dmhost"}', file=sys.stderr if r.returncode else sys.stdout)

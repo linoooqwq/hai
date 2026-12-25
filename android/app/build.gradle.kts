@@ -78,14 +78,14 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.nx.android"
+        applicationId = "com.nx.arm"
         minSdk = 26
         // SDK 29 from the platform enforces W^X for app data: the guest programs under files/rootfs could not
         // be exec'd at all. The app is not on Google Play (it ships as an APK from the project's releases).
         targetSdk = 28
         // The version the release's tag carries, without the "v": v0.3.0-alpha02 -> 0.3.0-alpha02. The update
         // check compares the two, so the app can tell which release is newer than the one running.
-        versionCode = 40
+        versionCode = 24
         versionName = "0.4.1-alpha20"
         ndk { abiFilters += listOf("arm64-v8a") }
         // -PnxLsfg=false: the host the app builds is built without the frame generation (the lsfg/ folder): the host

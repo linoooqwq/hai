@@ -2,6 +2,7 @@
 import argparse, json, os, sys
 from pathlib import Path
 
+from porter.cli import _clean_staged_tree, _resolve_config
 from porter.phone_port import Options, PhonePort, inspect as phone_inspect, all_entries
 
 
@@ -21,6 +22,7 @@ def _parser():
     po.add_argument('-p', '--version', default='', help='version to pack, v<N> (default: the newest in the folder)')
     po.add_argument('-l', '--language', default='', help='game language, a code, a name or system (default: English)')
     po.add_argument('--app-name', default='', help='the app\'s name on the device (default: the game\'s name)')
+    po.add_argument('--config', default='', help="the build config to port with (a configs/ folder name, or 'main'; default: main)")
     mode = po.add_mutually_exclusive_group()
     mode.add_argument('--app', action='store_true', dest='app',
                       help="the nx2android app's mode (the default): no APK and no install step — the data pack carries the host "
@@ -76,6 +78,9 @@ def _parser():
     po.add_argument('--progress', default='auto', choices=('auto', 'bar', 'lines', 'json', 'off'), help='json: one JSON event per line, for the GUI')
     rt = sub.add_parser('rebuild-runtime', help='rebuild a pack runtime without the original game files')
     rt.add_argument('pack')
+    rt.add_argument('--config', default='',
+                    help="the build config to compile with (a configs/ folder name, or 'main'); "
+                         'default: the config the pack was built from')
     rt.add_argument('--jobs', type=int, default=os.cpu_count() or 8)
     rt.add_argument('--progress', choices=('json', 'lines'), default='lines')
     ins = sub.add_parser('install', help='install a port made earlier'); ins.add_argument('data', help='the data pack folder (<App>-data)'); ins.add_argument('--apk', help='the APK (default: <App>.apk beside the pack)')
@@ -201,6 +206,34 @@ def _with_progress(mode, fn):
         os.environ.update(environ)
 
 
+def _staged_reexec(config_dir):
+    """Re-run this very command with the engine tree staged from the config: the whole pipeline (porter.paths
+    reads NX2A_NXNATIVE at import) then works from the staged copy, and the tool tree stays untouched.
+    A config that patches the porter itself runs the STAGED porter: the process chdirs into the stage first,
+    so `-m porter.phone_cli` resolves the package there (the tool tree's porter is never imported)."""
+    import tempfile
+    from porter import config_store
+    from porter.runtime_update import CONFIG_APPLIED
+    tool = config_store.tool_root()
+    if tool is None:
+        raise ValueError('No code tree is configured (NX2A_REPO).')
+    staging = Path(tempfile.mkdtemp(prefix='nx2a-cfgbuild-'))
+    (staging / '.owner').write_text(str(os.getpid()))   # execvpe keeps the pid: the marker names this build
+    stage = config_store.stage_for_build(config_dir, tool, staging)
+    env = dict(os.environ)
+    env['NX2A_NXNATIVE'] = str(stage / 'nxnative')
+    env['NX2A_REPO'] = str(stage)
+    env.setdefault('NX2A_TOOL_TREE', str(tool))   # the real tree, for the drift check in the staged process
+    env['DM_GAMES_DIR'] = str(Path(config_dir) / config_store.PROFILE_DIR)
+    env['DM_GAMES_FIRST'] = '1'
+    env[CONFIG_APPLIED] = Path(config_dir).name
+    env['NX2A_STAGED_TREE'] = str(staging)
+    if config_store.touches_porter(config_dir):
+        os.chdir(stage)   # `-m` resolves porter from the cwd: the config's porter patch takes effect
+    argv = [sys.executable, '-m', 'porter.phone_cli'] + sys.argv[1:]
+    os.execvpe(sys.executable, argv, env)   # the staged process cleans NX2A_STAGED_TREE up at exit
+
+
 def cmd_port(a):
     from porter import pipeline
     offset = a.vercode_offset
@@ -208,6 +241,12 @@ def cmd_port(a):
         env = os.environ.get('NX2A_VERCODE_OFFSET', '').strip() or '0'
         try: offset = int(env)
         except ValueError: print(f'NX2A_VERCODE_OFFSET is not a number: {env}', file=sys.stderr); return 2
+    if getattr(a, 'config', '') and not os.environ.get('NX2A_STAGED_TREE'):
+        try:
+            folder = _resolve_config(a.config)
+            if folder is not None: _staged_reexec(folder)
+        except ValueError as e:
+            print(f'[RED] {e}', file=sys.stderr); return 2
     if (a.romfs_at is not None or a.romfs_push) and not a.install: print('--romfs-at and --romfs-push are install options: add --install, or run porter install after the port', file=sys.stderr); return 2
     from porter import install
     from porter.upstream import BuildError
@@ -218,13 +257,44 @@ def cmd_port(a):
 
 
 def cmd_rebuild_runtime(a):
-    from porter.runtime_update import rebuild
+    from porter import config_store
+    from porter.runtime_update import CONFIG_APPLIED, rebuild
     def emit(message):
         if a.progress == 'json': print(json.dumps({'ev': 'say', 'msg': message}), flush=True)
         else: print(message, flush=True)
     try:
+        manifest = json.loads((Path(a.pack) / 'nx2a-data.json').read_text(encoding='utf-8'))
+        config_dir = _resolve_config(getattr(a, 'config', ''), manifest)
+        prestaged = bool(os.environ.get('NX2A_STAGED_TREE'))
+        if config_dir is not None and not prestaged and config_store.touches_porter(config_dir):
+            # the config patches the porter: the rebuild must run the staged porter too, so it goes
+            # through the same re-exec as a port (never returns)
+            _staged_reexec(config_dir)
+        if config_dir is not None:
+            os.environ[CONFIG_APPLIED] = config_dir.name
+            recorded = (manifest.get('built_from') or {}).get('digest', '')
+            if recorded and recorded != config_store.config_digest(config_dir):
+                emit('the config changed since this pack was built: rebuilding with its current content')
+            tool = config_store.tool_root()
+            if prestaged:
+                # the re-exec replaced NX2A_REPO with the stage: the real tree rides in NX2A_TOOL_TREE,
+                # so the drift hint works here too (a porter-patching config re-execs before the check below)
+                given = os.environ.get('NX2A_TOOL_TREE', '').strip()
+                tool = Path(given) if given else None
+            if tool is not None:
+                moved = config_store.drift(config_dir, tool)
+                if moved:
+                    emit(f'[RED] the code update touched files this config patches ({", ".join(moved)}): '
+                         'the config may no longer fit - consider fixing the game again')
+                gone = config_store.drift_deleted(config_dir, tool)
+                if gone:
+                    # the overlay would lay these files back into a tree that deleted them on purpose:
+                    # a zombie revival, not a build - refuse (rebuild with main, or fix the game again)
+                    emit(f'[RED] the new code deleted files this config brings back ({", ".join(gone)}): '
+                         'rebuilding with it would revive them - refused. Rebuild with main, or fix the game again')
+                    raise SystemExit(2)
         if a.progress == 'json': print(json.dumps({'ev': 'stage', 'k': 1, 'n': 1, 'name': 'Update runtime'}), flush=True)
-        result = rebuild(a.pack, jobs=a.jobs, emit=emit)
+        result = rebuild(a.pack, jobs=a.jobs, emit=emit, config_dir=config_dir, prestaged=prestaged)
         if a.progress == 'json': print(json.dumps({'ev': 'result', **result}), flush=True)
         else: emit('Runtime updated: ' + result['data'])
         return 0
@@ -361,6 +431,7 @@ def cmd_export_apk(a):
 
 def main(argv):
     if hasattr(sys.stdout, 'reconfigure'): sys.stdout.reconfigure(encoding='utf-8', errors='replace')   # game names and progress bars on a Windows console
+    _clean_staged_tree()
     a = _parser().parse_args(argv)
     return {'doctor': cmd_doctor, 'profiles': cmd_profiles, 'inspect': cmd_inspect, 'port': cmd_port, 'rebuild-runtime': cmd_rebuild_runtime, 'install': cmd_install, 'devices': cmd_devices, 'tools': cmd_tools, 'config': cmd_config, 'saves': cmd_saves, 'driver': cmd_driver, 'host': cmd_driver, 'export-apk': cmd_export_apk}[a.cmd](a)
 
