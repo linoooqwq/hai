@@ -41,7 +41,6 @@ object Player {
             .putExtra(GameActivity.EXTRA_TITLE_ID, port.titleId)
             .putExtra(GameActivity.EXTRA_NAME, name)
         if (rebuild) i.putExtra(GameActivity.EXTRA_REBUILD, true)
-        if (config.isNotBlank()) i.putExtra(GameActivity.EXTRA_CONFIG, config)
         activity.startActivity(i)
         onReady(true)
     }

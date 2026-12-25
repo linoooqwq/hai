@@ -53,7 +53,7 @@ class RuntimeCompiler @Inject constructor(private val guestLauncher: GuestProces
     companion object {
         /** config：构建核心（configs/ 下的文件夹名）；空 = 沿用数据包记录的那一份（porter 自己解析） */
         fun args(pack: String, config: String = ""): List<String> {
-            val args = listOf("-m", "porter.phone_cli", "rebuild-runtime", pack, "--progress", "json")
+            val args = mutableListOf("-m", "porter.phone_cli", "rebuild-runtime", pack, "--progress", "json")
             if (config.isNotBlank()) args += listOf("--config", config.trim())
             return args
         }

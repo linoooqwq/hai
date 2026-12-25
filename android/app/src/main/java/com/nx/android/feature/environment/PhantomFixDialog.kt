@@ -49,6 +49,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.nx.android.R
 import com.nx.android.data.AdbPairing
+import com.nx.android.data.PhantomFix
 import com.nx.android.core.ui.components.CapsuleButton
 import com.nx.android.core.ui.components.QuietButton
 import com.nx.android.core.ui.theme.NxPalette
@@ -144,7 +145,7 @@ fun PhantomFixDialog(onDismiss: () -> Unit) {
                         style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace,
                     )
                     CapsuleButton(stringResource(R.string.phantom_manual_confirm), onClick = {
-                        if (PhantomFix.state !is PhantomFix.State.Working) {
+                        if (PhantomFix.state !is AdbPairing.State.Working) {
                             PhantomFix.markFixedManually(ctx)
                             onDismiss()
                         }

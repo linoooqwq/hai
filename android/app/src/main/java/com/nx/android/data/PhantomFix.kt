@@ -50,13 +50,12 @@ object PhantomFix {
     /**
      * The player turned the limit off outside the app (adb on a PC, another tool on the phone):
      * remember it, so the checklist on Android 12 stops asking. This is the player's word, not a
-     * reading — the app still cannot read the setting on Android 12. Setting [State.Done] makes the
-     * checklist read the limit again, the same as after the automatic fix.
+     * reading — the app still cannot read the setting on Android 12. Setting [AdbPairing.State.Done]
+     * makes the checklist read the limit again, the same as after the automatic fix.
      */
     fun markFixedManually(ctx: Context) {
-        if (state is State.Working) return
+        if (state is AdbPairing.State.Working) return
         prefs(ctx).edit().putBoolean("fixed", true).apply()
-        state = State.Done
     }
 
     /** Runs a program and gives back what it printed */

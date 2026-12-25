@@ -95,10 +95,6 @@
              the data's transfer are minutes of work that must not die when the app goes to the background. -->
         <service android:name=".ExportService" android:exported="false" />
 
-        <!-- The Wireless debugging pairing code typed into the notification (data/AdbPairing.kt):
-             the game export pairs through it. -->
-        <receiver android:name=".data.AdbPairingReceiver" android:exported="false" />
-
         <!-- The Shizuku channel (data/ShizukuChannel.kt): the export's install and data move can ride
              on the Shizuku server's shell (the same rights the app's own adb wire has) when the player
              runs Shizuku. The manager delivers this process the server's binder by calling this
@@ -111,10 +107,6 @@
             android:enabled="true"
             android:exported="true"
             android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
-
-        <!-- The export of a game as its own installable APK (ExportService.kt): the build, the install and
-             the data's transfer are minutes of work that must not die when the app goes to the background. -->
-        <service android:name=".ExportService" android:exported="false" />
 
         <!-- The save packages the panel shares: the system share sheet reads them through this provider (a
              file:// URI is refused by Android since 7). It hands out the download folder's nx2android/ and
