@@ -154,8 +154,8 @@ GFX = srcs('gfx/*.c', 'gfx/nvn/*.c', 'gfx/tex/*.c')
 # One front (front_android.c: the upstream's, abstracted into a neutral core and an Android shell — a shell's
 FF_LIBS, FF_CFLAGS = [], []   # linux only, filled by port_files() when libavcodec is there: the movie decoder's libraries and headers
 # entry is what a NativeActivity APK runs; the app's :play process drives the core's plain-data inputs through
-# the adapter jni_android.c instead). frame generation and the player's own front are gone with this line's
-# convergence: the host has no lsfg/ or vka/ code, and front_player.c is deleted.
+# the adapter jni_android.c instead). frame generation and the player's own front are in the tree again:
+# dm_framegen.c + lsfg/ + vka_shim.c join every target (see the all_files line below), and front_player.c is the :play front.
 def port_files():
     if DM_LINUX:
         # The Linux front (dm/linux/: the headless front, the audio and movie stand-ins),
@@ -187,8 +187,8 @@ def port_files():
         return out
     # Android: one graphics backend; GLES presents through Vulkan and is not part of a null NVN tool;
     # jni_android.c goes into --play's link, dm_framegen.c + vka_shim.c into every target's (their list below);
-    # front_android.c is the standalone APK's front, linked per-target through FRONT (--play takes it too:
-    # the tree has no front_player.c, arm deleted it, so --lib's swap-in drops nothing)
+    # front_android.c is the standalone APK's front, linked per-target through FRONT (--lib only;
+    # --play and --exe link the player's front, front_player.c, which rides in PORT below)
     return [p for p in srcs('android/compat/*.c', 'android/*.c')
             if not (p.name == 'gfx_null.c' and a.gfx != 'null')
             and not ((p.name.startswith('gfx_vk') or p.name == 'gl_android.c') and a.gfx != 'vk')
@@ -264,7 +264,7 @@ def build(files):
 # On Linux the Android frame-generation chain and the APK front stay out: the launcher's ELF runs the Linux front (dm/linux/) on SDL3.
 all_files = HOST + GFX + PORT + ASM + ([] if DM_LINUX or a.gfx == 'null' else srcs('android/dm_framegen.c')) + ([] if DM_LINUX or a.no_lsfg else srcs('android/lsfg/*.c', 'android/vka_shim.c'))
 PLAYS = srcs('android/jni_android.c')   # the player's JNI entry: compiled always (the errors surface here too), linked only for --play
-FRONT = srcs('android/front_android.c')   # the standalone APK's front (NativeActivity): compiled always, linked for --lib and --play (the --lib link drops front_player.c, whose symbols it replaces; --play has no front_player.c in this tree, so it takes this one)
+FRONT = srcs('android/front_android.c')   # the standalone APK's front (NativeActivity): compiled always, linked for --lib only (the --lib link drops front_player.c.o, whose symbols it replaces; --play links the player's front instead)
 objs, failed = build(all_files)
 if not DM_LINUX: pobjs, pfailed = build(PLAYS)   # jni_android.c: the app's adapter, Android only (the Linux link never takes it)
 else: pobjs, pfailed = [], []
@@ -299,8 +299,8 @@ def link(args, name):
         args = ['--rsp-quoting=windows', '@' + str(rsp)]
     return subprocess.run([CC] + CC_EXTRA + args, capture_output=True, text=True, errors='replace')   # CC_EXTRA: the on-device toolchain's sysroot and runtime
 
-if a.play:   # libdmhost.so: the whole host + the app's JNI adapter, statically linked (jni_android.c) — the app's :play runtime, the same front the exported APK carries
-    r = link(LDFLAGS + ['-shared', '-Wl,-soname,libdmhost.so', '-o', str(out / 'libdmhost.so')] + [str(o) for o in objs + pobjs + fobjs + vobjs] + LIBS, 'libdmhost-play')
+if a.play:   # libdmhost.so: the whole host + the app's JNI adapter, statically linked (jni_android.c) — the app's :play runtime, the player's front (front_player.c rides in PORT; the exported APK carries the standalone front instead)
+    r = link(LDFLAGS + ['-shared', '-Wl,-soname,libdmhost.so', '-o', str(out / 'libdmhost.so')] + [str(o) for o in objs + pobjs + vobjs] + LIBS, 'libdmhost-play')
     print(r.stderr.strip() if r.returncode else f'linked {out / "libdmhost.so"}', file=sys.stderr if r.returncode else sys.stdout)
     if r.returncode: sys.exit(1)
     if a.release:   # the static symbol table goes too (the dynamic one stays: the JNI surface)

@@ -1361,6 +1361,33 @@ static int overlay_ready(VkCommandBuffer cb, uint32_t k, int menu) {   // k: thi
 // slack). The pause menu's redraws carry no time. DM_VK_PACE=0 (live) presents without times
 static uint64_t g_refresh_ns, g_pace_target, g_pace_ideal, g_pace_anchor, g_pace_n, g_pace_resync, g_pace_slip; static uint32_t g_pace_id; static int g_pace_on = 1;
 static uint64_t mono_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
+// ---- the performance HUD's counters (dm_present_sample) ----
+// The game's frames presented, the frame generation's frames presented, and the intervals between the game's frames (their sum and their count)
+// for the average frame time. The app reads two samples a second apart and does the arithmetic.
+static _Atomic uint64_t g_hud_game, g_hud_gen, g_hud_span_ns, g_hud_span_n;
+static _Atomic uint64_t g_hud_last_ns;   // the last game's frame's present time (the present thread's own clock)
+static void hud_count(int with_meta, double period, uint64_t now) {
+    if (with_meta) {
+        if (period >= 0) {   // the game's own frame (a redraw presents the last one again — that is not a frame)
+            atomic_fetch_add_explicit(&g_hud_game, 1, memory_order_relaxed);
+            uint64_t last = atomic_load_explicit(&g_hud_last_ns, memory_order_relaxed);
+            atomic_store_explicit(&g_hud_last_ns, now, memory_order_relaxed);
+            if (last && now > last && now - last < 2000000000ull) {   // the interval to the last frame: the frame time (a pause is not one)
+                atomic_fetch_add_explicit(&g_hud_span_ns, now - last, memory_order_relaxed);
+                atomic_fetch_add_explicit(&g_hud_span_n, 1, memory_order_relaxed);
+            }
+        }
+    } else atomic_fetch_add_explicit(&g_hud_gen, 1, memory_order_relaxed);
+}
+uint64_t vk_refresh_cycle_ns(void);
+void dm_present_sample(uint64_t out[5]) {
+    if (!out) return;
+    out[0] = atomic_load_explicit(&g_hud_game, memory_order_relaxed);
+    out[1] = atomic_load_explicit(&g_hud_gen, memory_order_relaxed);
+    out[2] = atomic_load_explicit(&g_hud_span_ns, memory_order_relaxed);
+    out[3] = atomic_load_explicit(&g_hud_span_n, memory_order_relaxed);
+    out[4] = vk_refresh_cycle_ns();
+}
 static void pace_reset(void) { g_pace_target = g_pace_ideal = g_pace_anchor = g_refresh_ns = 0; }
 static uint64_t pace_snap(uint64_t t) {   // the first vsync at or after t on the grid through the anchor
     uint64_t r = g_refresh_ns, a = g_pace_anchor;
@@ -1501,6 +1528,8 @@ static void present_window(vkimg_t *im, const int crop[4], double period, uint64
     // A half turn flips both axes: U always, V composed with the bottom-up flip (two V flips cancel, so it is an XOR, not an OR).
     // (present_window always presents an upright game frame: flip is 1)
     int flip_u = rot180, flip_v = vk_window_bottom_up() ^ rot180;
+    // The performance HUD's counters: the game's frame (a redraw presents the last one again — not a frame) and the generation's frames
+    hud_count(1, period, mono_ns());
     uint32_t k = g_pi++ % 8;
     // A redraw is not worth a freeze: this device's kgsl or compositor can hold a fence or a buffer for half a second, and waiting it out stalls the whole menu. Wait
     // 30 ms at most and give the frame up; the next redraw, 33 ms on, tries again with the newest state. Game frames still wait without a bound
@@ -1854,6 +1883,7 @@ void mtl_present_wait(uint64_t tk) {   // NVN acquire: the window texture's last
 }
 double mtl_presented_time(uint64_t n) { return present_time_get(n); }
 double vk_refresh_ms(void) { return V.has_dtiming && g_pres_recorded && g_refresh_ns ? g_refresh_ns / 1e6 : 0; }   // perf_android.c's late check: the display's refresh, when display times are what it gets
+uint64_t vk_refresh_cycle_ns(void) { return V.has_dtiming ? g_refresh_ns : 0; }   // dm_framegen.c: the refresh cap (how many presented images fit a game frame)
 uint32_t mtl_present_qos(void) { return 0; }
 int mtl_link_active(void) { return 0; }
 int mtl_link_wait_tick(int vsyncs, uint64_t timeout_ns) { (void)vsyncs; (void)timeout_ns; return 0; }

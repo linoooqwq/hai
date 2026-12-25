@@ -16,6 +16,8 @@ DM_AUDREN_CATCHUP_FRAMES	int		profile	start	hle_audren.c	catch-up frames (a fram
 DM_AUDREN_DUMP	str		debug	start	hle_audren.c	writes every block the renderer hands to the output, in play order (stereo int16, 48 kHz), to this file; logs the blocks that rendered nothing and those from the catch-up queue (`audren dump:`); devtools/pcm_glitches.py finds clicks, gaps and clipping in it
 DM_AUDREN_TRACE	str		debug	live	hle_audren.c	logs the first 200 renderer updates with the frames rendered since the previous one, and the next 300 catch-up frames (`audren: catch-up at update …`): the calling thread, the time since the previous update and the frames queued ahead. Animal Crossing: New Horizons: 14-25 catch-ups a second with or 
 DM_BOOTPROF	str		debug	?	nvn_mtl.m main.c	
+DM_CHEATS	str		app	live	hle_cheats.c	the folder of the game's cheat files the app points the host at (the drawer's cheats page; empty = off)
+DM_CHEATS_DEBUG	bool	0	debug	?	hle_cheats.c	logs every cheat the host applies and the file it came from
 DM_CRASH_TOMBSTONE	str		debug	?	crash.c	
 DM_CTL	str		app	?	hle_hid.c	the control file of a development build (ctl.txt: key presses, env lines, shots); release builds ignore it
 DM_DBG	str		debug	?	main.c	
@@ -69,6 +71,12 @@ DM_LINK_VTICK	str		debug,ios	?	nvn_mtl.m
 DM_LOADHASH	str		debug	?	loader.c	
 DM_LOG_FPS	bool	0	debug	start	gfx_vk_present.c	1 = every 600 presents a line on the replay's descriptor caches: memo hits kept and missed by cause, stage sets found by their bindings (rmemo), constant buffer paths and misses, texture views
 DM_LONGFRAME	str		debug	?	hle_nvn.c	
+DM_LSFG	bool	0	app	live	dm_framegen.c	frame generation on (the drawer's frame generation page; 0 = off)
+DM_LSFG_DLL	str		app	start	dm_framegen.c	the frame generator the app extracted for this run (LosslessScaling.dll; the private copy the game reads)
+DM_LSFG_FLOW	int	0	app	live	dm_framegen.c	the flow scale of the generated frames (0 = the built-in default)
+DM_LSFG_MIN_FPS	int	0	app	start	dm_framegen.c	the pacer's base frame rate floor, for the generated frames' pacing (0 = auto)
+DM_LSFG_MULT	int	2	app	live	dm_framegen.c	how many frames each real frame becomes (2..4, set with the multiplier at once)
+DM_LSFG_TARGET	int	0	app	live	dm_framegen.c	the target frame rate of the generated frames (0 = the display's)
 DM_MEMSTAT	str		debug,ios	?	memstat.m	
 DM_MEMSTAT_DUMP	int		debug,ios	?	memstat.m	
 DM_MEM_CAP_GB	str		debug	?	hle_nvn.c	
@@ -185,6 +193,7 @@ DM_OPMODE	int		app	start	hle_oe.c	the operation mode at launch: 0 handheld, 1 do
 DM_OVERLAY_SPLIT	bool	0	debug	start	overlay_layout.h	1 = on a window narrower than 3:2 the picture across the top and the on-screen gamepad in the band under it. When the display's density is known, a window wider than tall uses the band only where its face buttons stay at least 8 mm wide at that density (a window taller than wide takes it anyway: the gamepad over the picture would meet in the middle). An external display showing the picture disables the band.
 DM_PAD_CMD	str		debug	start	front_linux.c	Linux front: a file that IS player 0's pad state (key/axis lines, rewritten whole); re-read on change — a script drives the pad through it
 DM_PAD_LABEL	bool		debug	start	front_android.c	a physical controller's face buttons go to the game by their label (an Xbox controller's A is the game's A) instead of by their position (the Switch's: the bottom button is B, the right one A). The game's prompts name the button (A to confirm, B to go back), which an Xbox controller's labels match a
+DM_PAD_LOG	bool	0	debug	?	pad_map.h	logs the physical controller's mapping as the host sees it (the app's controller test)
 DM_PAD_MERGE	bool		debug	?	front_android.c front_mac.m	
 DM_PAD_RELAY	bool		debug	start	front_linux.c	Linux front: player 0 is driven by the pad state the container's pad_relay helper writes (SDL3 with a Wayland window loses gamepad button events there)
 DM_PAD_STATE	str		debug	start	front_linux.c	the pad_relay state file DM_PAD_RELAY reads (default /opt/nx2a-data/dev/pad.state)
@@ -283,6 +292,7 @@ DM_VK_DQ_SPIN	bool		debug	start	gfx_vk_dq.c	the two-stage replay's threads wait 
 DM_VK_DRIVER	str		porter	start	gfx_vk_core.c	the Vulkan driver library in the APK (porter --vulkan-driver, e.g. Turnip)
 DM_VK_DYN_UBO	bool		debug	start	gfx_vk_shader.c	no dynamic uniform-buffer offsets (descriptor reuse drops)
 DM_VK_FDZ	bool	1	profile	live	gfx_vk_exec.c	no fragment-depth variants: draws that test a depth buffer a fragment shader wrote through `gl_FragDepth` (in the last two presents) normally get a variant of their fragment shader that writes `gl_FragDepth = gl_FragCoord.z`, the same depth tested after the shader, out of Adreno's early culling, whi
+DM_VK_FG_REFRESH_CAP	bool	1	debug	?	dm_framegen.c	0 = the frame generator ignores the display's refresh cycle cap (diagnosis of pacing against the display)
 DM_VK_FLIPY	bool		debug	live	gfx_vk_exec.c	the old clip-space y convention (pictures flip)
 DM_VK_FMT_4444	bool	0	profile	start	gfx_vk_tex.c	1 = NVN RGBA4 textures (format 0x39) get VK_FORMAT_A4B4G4R4_UNORM_PACK16 where the device samples it, not the 16-bit table value (64033, not a format); Star Ocean First Departure R's UI text
 DM_VK_FRONT	int		debug	start	gfx_vk_exec.c	2`

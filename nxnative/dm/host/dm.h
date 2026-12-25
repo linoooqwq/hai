@@ -171,6 +171,14 @@ int dm_module_code_write(module_t *m, uint64_t off, const void *src, size_t len)
 int dm_module_write(module_t *m, uint64_t off, const void *src, size_t len);
 // Does the range [off, off+len) touch a place the rewriter changed or hooked? 1 = yes: a cheat must not write there
 int dm_module_avoided(module_t *m, uint64_t off, uint64_t len);
+void dm_cheats_init(void);
+void dm_cheats_present(void);
+int dm_cheats_open(const char *dir);
+void dm_cheats_close(void);
+const char *dm_cheats_build(void);
+int dm_cheats_count(void);
+int dm_cheats_row(int i, const char **name, int *on, const char **why);
+int dm_cheats_set(int i, int on);
 // Graphics lifecycle (hle_nvn.c): on=1 suspends (afterwards submit / present block, and in-flight GPU work is drained before returning), on=0 resumes; called by the iOS front end when entering and leaving the background
 void dm_gfx_suspend(int on);
 void dm_movie_hold(int on);   // hle_movie.c: the game is held (background, pause menu); the time held is no movie decoder's idle time (md_tail)
