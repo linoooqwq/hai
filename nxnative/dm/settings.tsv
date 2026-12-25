@@ -58,6 +58,12 @@ DM_KEYS	str		debug	?	hle_hid.c
 DM_LAN	bool	0	profile	start	lan_android.c hle_ldn.c	local wireless play over the LAN (ldn): 1 = on
 DM_LANG	str	en-US	porter	?	hle_oe.c main.m front_android.c	the system language the game sees (en-US, ja, fr, ...); system follows the Android locale at app launch
 DM_LANG_SUPPORTED	str		porter	start	front_android.c	space-separated language codes from the title's control data for DM_LANG=system
+DM_LAN_P2P	bool	1	profile	start	lan_relay.c	remote play: try UDP hole punching for a direct path (1 = on, 0 = relay only)
+DM_LAN_PKT_DUMP	bool	0	debug	start	lan_relay.c	diagnostic c-2: with remote play on, one line per relay frame in and out (PIPE IN <len>B <- <src> <dst> on receipt, WS OUT <len>B -> <dst> rc=<relay_send_ws return> on send; rc=0 sent, rc=-1 failed); 1 = on, 0 = off
+DM_LAN_RELAY_NAME	str		profile	start	lan_relay.c	remote play: the player name sent to the relay (falls back to the LDN user name)
+DM_LAN_RELAY_PASSWORD	str		profile	start	lan_relay.c	remote play: the room password (the LDN passphrase when the game sets one)
+DM_LAN_RELAY_URL	str	wss://mika.go.altare.global/nx2a-lan	profile	start	lan_relay.c	remote play: the relay WebSocket URL
+DM_LAN_REMOTE	bool	0	profile	start	lan_android.c hle_ldn.c lan_relay.c	remote play over the relay (needs DM_LAN=1): 1 = on
 DM_LAN_TRACE	str		debug	start	hle_ldn.c hle_socket.c	with `DM_LAN=1`: every `nn::socket` call (addresses, flags, result, errno) and every `nn::ldn` / `nn::nifm` query with its result, as `[lan]` lines
 DM_LINK_VTICK	str		debug,ios	?	nvn_mtl.m	
 DM_LOADHASH	str		debug	?	loader.c	
@@ -335,8 +341,10 @@ DM_VK_PROF_SLOW	bool		debug	live	gfx_vk_exec.c	a submission whose replay took ov
 DM_VK_PROF_TID	bool		debug	start	gfx_vk_exec.c	sample that thread of the process instead of the replay thread, and append the raw samples (leaf pc, lr, six frame-chain returns) to the file. **Host threads only: sampling Xenoblade Chronicles 3's render thread crashed the game in its own code** (use `DM_NVN_ASYNC=1` to profile the replay on a host
 DM_VK_QUIRK_GS_SPLIT	bool		debug	start	gfx_vk_quirks.c	force the gs_split quirk row (gfx_vk_quirks.c): 1 lets profiles' geometry-shader splits run on a GPU other than Adreno, 0 stops them
 DM_VK_QUIRK_LRZ_TOUCH	bool		debug	start	gfx_vk_quirks.c	force the lrz_touch quirk row (gfx_vk_quirks.c): the default of DM_VK_LRZ_TOUCH (on for Adreno)
+DM_VK_QUIRK_NO_DTIMING	bool		debug	start	gfx_vk_quirks.c	force the no_dtiming quirk row (gfx_vk_quirks.c): VK_GOOGLE_display_timing stays unused (on for Turnip; the driver crashes on the present thread with the display-timing entries)
 DM_VK_RD_TOUCH	bool		debug	live	gfx_vk_exec.c	no transfer read of the memory a run of rasterizer-discard draws wrote, where the run ends: Xenoblade Chronicles 3's grass then flickers (whole blades black in some frames: the G-buffer's grass cards, depth EQUAL against the pre-pass, meet sway records not yet written)
 DM_VK_ROBUST	bool		debug	start	gfx_vk_core.c	robust buffer access on (A/B for a device lost): a buffer, texel buffer or vertex read past its range reads 0 and a write past it is dropped, instead of faulting the GPU
+DM_VK_ROTATE_180	bool	0	debug	start	gfx_vk_present.c	turns the game's picture half a turn in the present (a picture that arrives upside down from the game, as a standalone Godot build does, while the overlay stays upright); 0 = off, 1 = on
 DM_VK_RP	bool		debug	start	gfx_vk_exec.c	dynamic rendering instead of cached `VkRenderPass` objects with imageless framebuffers (Adreno's `vkCmdBeginRendering` cost about 40 µs a pass)
 DM_VK_SAMP_LOG	bool		debug	live	gfx_vk_exec.c gfx_vk_tex.c	log the next n sampler registrations (ID, LOD range, wrap, aniso, compare, border, present, thread) and each submission's start, in time order with the replay's lines
 DM_VK_SCALED_FETCH	bool	0	profile	start	gfx_vk_exec.c	a USCALED / SSCALED vertex format the device cannot fetch, read by a float input, is fetched as the UINT / SINT format of its layout and converted to float in the vertex shader (vk_spv_vertex.h) instead of the pipeline being skipped. Toy Story 3 Complete Edition's profile sets it: the Adreno 740 has no R8G8B8A8_USCALED, its skinned characters' bone indices
@@ -352,6 +360,7 @@ DM_VK_SPV_ALT	bool		debug	?	gfx_vk_exec.c	pipelines made while `ALT` is on use `
 DM_VK_SPV_DIR	str		debug	?	gfx_vk_shader.c	pipelines made while `ALT` is on use `<dir>/<key>.spv` in place of the bundle's code where the file exists (same bindings), so two compilations of a shader compare in one run (e.g. the translator's GLSL through `glslc`, or a patched module)
 DM_VK_SR	bool		debug	start	gfx_vk_present.c	the present pass's super resolution (settings.txt `sr=`, the pause menu's Game tab); 0/1 overrides it for a device run
 DM_VK_SR_SHARP	int		debug	live	gfx_vk_present.c	the Sharpness slider for a run: percent, 0 to 100 (settings.txt `sharpness=`)
+DM_VK_STRETCH	bool		profile	start	gfx_vk_present.c	the present fills the whole window with the picture, ignoring the aspect (env.txt row; the pause menu's Display tab "Fill screen" row, settings.txt `stretch=`, overrides it live; on a 20:9 phone that stretches a 16:9 game about 25% wider); unset or 0 = aspect-kept fit with black borders
 DM_VK_SUBGROUP_ONE_LANE	bool		debug	start	gfx_vk_shader.c	no shader module is rewritten as subgroups of one invocation (`gfx_vk_subgroup.c`): modules whose stage lacks subgroup operations keep them, as before the rewrite, which Vulkan leaves undefined (VUID-RuntimeSpirv-None-06343). For A/B tests on a driver where a rewritten shader draws wrong. Qualcomm's
 DM_VK_SUBGROUP_PIN	int		debug	start	gfx_vk_core.c	game pipelines' fragment and compute stages run at that subgroup size (`VkPipelineShaderStageRequiredSubgroupSizeCreateInfo`), where the device's `requiredSubgroupSizeStages` allows it; a compute workgroup larger than `maxComputeWorkgroupSubgroups` such subgroups keeps the driver's size. Off by defa
 DM_VK_SUBMIT_SPLIT	bool		debug	live	gfx_vk_core.c	don't submit the pieces early

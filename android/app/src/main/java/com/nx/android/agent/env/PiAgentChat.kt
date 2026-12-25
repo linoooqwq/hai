@@ -6,6 +6,7 @@ import com.nx.android.agent.AgentChat
 import com.nx.android.agent.AgentEngineMissingException
 import com.nx.android.agent.AgentEvent
 import com.nx.android.agent.AgentFailure
+import com.nx.android.agent.AgentImageAttachment
 import com.nx.android.agent.AgentHistory
 import com.nx.android.agent.AgentMessage
 import com.nx.android.agent.AgentModelConfig
@@ -44,8 +45,10 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -85,6 +88,21 @@ class PiAgentChat @Inject constructor(
         /** 一条 RPC 命令等回话的上限。 */
         const val RPC_TIMEOUT_MS = 8_000L
 
+        /**
+         * 压缩命令等回话的上限：摘要是模型真跑一轮（十几万 token 的输入），
+         * 普通命令那 8 秒远远不够。
+         */
+        const val COMPACT_TIMEOUT_MS = 180_000L
+
+        /**
+         * App 替引擎压缩的提前量：占用过了「窗口 − 这个数」还没被压缩，收尾时就主动压。
+         *
+         * 引擎自己的阈值是窗口 − 16384（reserveTokens）；这里取得更宽，引擎正常工作时
+         * 它先动手（轮中就压了），引擎没压上（旧包、估算偏晚）时 App 在轮收尾兜住——
+         * 长项目不该死在「新会话光读历史就爆满」上。
+         */
+        const val AUTO_COMPACT_MARGIN = 32_768L
+
         /** 新会话的标题：玩家第一句话的前几个字。 */
         const val TITLE_CHARS = 16
     }
@@ -96,6 +114,12 @@ class PiAgentChat @Inject constructor(
 
     /** 往引擎写命令的锁：两条命令不许交错的半行。 */
     private val writeLock = Any()
+
+    /**
+     * RPC 一问一答的锁：回话通道上每个等待者都可能读到别人的回话（读到就丢了），
+     * 所以同一时刻只许一笔 RPC 在等——后台的压缩与下一轮的 get_state 也排队。
+     */
+    private val rpcLock = kotlinx.coroutines.sync.Mutex()
 
     /** 请求号：命令与回话的关联标记。 */
     private var requestSeq: Long = 0L
@@ -113,6 +137,9 @@ class PiAgentChat @Inject constructor(
     /** The session's context occupancy and its model's window; live from the engine, zeroed on switch/new. */
     private var sessionTokens: Long = 0L
     private var sessionWindow: Long = 0L
+
+    /** 一笔压缩在途（手动的或兜底的）：同时只许一笔，按钮与兜底共用这个闸。 */
+    private val compacting = java.util.concurrent.atomic.AtomicBoolean(false)
 
     /** 这一局的累计用量：引擎那本账上的数（读历史时取一次，面板打开时再取一次）。 */
     @Volatile private var sessionUsage: AgentTokenUsage = AgentTokenUsage()
@@ -264,6 +291,12 @@ class PiAgentChat @Inject constructor(
             state.optJSONObject("data")?.optJSONObject("model")?.optLong("contextWindow")?.takeIf { it > 0 }
                 ?.let { sessionWindow = it }
         }
+        // 引擎的自动压缩默认是开的；被什么关掉了就替玩家开回来——主会话没有它，
+        // 长项目只剩「开新会话、把读历史的税再交一遍」这一条路
+        if (state.optJSONObject("data")?.optBoolean("autoCompactionEnabled", true) == false) {
+            Log.d(TAG, "engine auto-compaction is off: turning it back on")
+            writeCommand(JSONObject().put("type", "set_auto_compaction").put("enabled", true))
+        }
 
         val raw = rpc(JSONObject().put("type", "get_messages"))
             ?.optJSONObject("data")?.optJSONArray("messages")
@@ -305,24 +338,96 @@ class PiAgentChat @Inject constructor(
     }
 
     /**
+     * 立刻压缩主会话：引擎把旧轮次摘要成一条，占用当场降下来。
+     *
+     * 压缩是引擎真跑一轮摘要（input 是整段旧历史），回话要等它写完——所以走自己的长超时。
+     * 压完把引擎报的当下占用写回：环上的数应该落下去，而不是停在压缩前。
+     */
+    override suspend fun compact(): Result<Unit> = withContext(Dispatchers.IO) {
+        if (process?.isAlive != true) {
+            return@withContext Result.failure(IllegalStateException("引擎没有在跑"))
+        }
+        if (!compacting.compareAndSet(false, true)) {
+            return@withContext Result.failure(IllegalStateException("正在压缩"))
+        }
+        try {
+            val reply = rpc(JSONObject().put("type", "compact"), COMPACT_TIMEOUT_MS)
+                ?: return@withContext Result.failure(IllegalStateException("压缩没有回话"))
+            if (!reply.optBoolean("success")) {
+                return@withContext Result.failure(
+                    IllegalStateException(reply.optString("error").ifBlank { "压缩失败" }),
+                )
+            }
+            // 占用当场落下来：引擎报多少就是多少（摘要替掉了旧轮次）。
+            // 刚压完引擎的账本还没有新一轮，tokens 会报 0——那是「还没有读数」不是「空的」，
+            // 用压缩结果里的估算值，环不落在一个假的 0 上
+            val stats = rpc(JSONObject().put("type", "get_session_stats"))
+            val usage = stats?.optJSONObject("data")?.optJSONObject("contextUsage")
+            val tokens = usage?.optLong("tokens", 0L) ?: 0L
+            val window = usage?.optLong("contextWindow", 0L) ?: 0L
+            val estimated = reply.optJSONObject("data")?.optLong("estimatedTokensAfter", 0L) ?: 0L
+            val shown = if (tokens > 0) tokens else estimated
+            if (shown > 0) sessionTokens = shown
+            if (window > 0) sessionWindow = window
+            background.tryEmit(AgentEvent.UsageUpdated(sessionTokens, sessionWindow))
+            Result.success(Unit)
+        } finally {
+            compacting.set(false)
+        }
+    }
+
+    /**
+     * 一轮收尾后的兜底：占用逼近窗口而引擎还没压缩，App 替它压。
+     *
+     * 引擎自己的自动压缩在轮中触发（阈值窗口 − 16384）；它正常工作的话这里看到的占用
+     * 已经降过了，这个检查不会动手。它没工作时（旧引擎包、对中文的占用估算偏晚），
+     * 这就是主会话唯一的自救——不然下一轮从爆满山崖上直接掉下去。
+     */
+    private suspend fun maybeAutoCompact() {
+        if (sessionWindow <= 0 || compacting.get()) return
+        val stats = rpc(JSONObject().put("type", "get_session_stats")) ?: return
+        val usage = stats.optJSONObject("data")?.optJSONObject("contextUsage") ?: return
+        val tokens = usage.optLong("tokens", 0L)
+        val window = usage.optLong("contextWindow", 0L).takeIf { it > 0 } ?: sessionWindow
+        if (tokens <= 0 || window <= 0) return
+        // 引擎报的当下占用是真相（它若已压缩，这里看到的就是压后的数）：环跟上
+        sessionTokens = tokens
+        sessionWindow = window
+        background.tryEmit(AgentEvent.UsageUpdated(tokens, window))
+        // 小窗口的提前量按比例收（65K 的窗口留 32K 就永远压在半山腰）
+        val margin = minOf(AUTO_COMPACT_MARGIN, window / 4)
+        if (tokens <= window - margin) return
+        Log.d(TAG, "context at $tokens/$window after the turn: compacting")
+        // 压缩要跑一整轮摘要（最长 COMPACT_TIMEOUT_MS）：放后台，不挡 TurnDone；
+        // rpcLock 保证它与下一轮命令的回话不互相抢行
+        scope.launch { compact() }
+    }
+
+    /**
      * 一问一答式的 RPC：带上请求号写命令，从回话通道等那条回应（其余的行不归它管）。
      * 回话与事件走两条通道，所以读历史与跑一轮可以同时发生。
      */
-    private suspend fun rpc(cmd: JSONObject): JSONObject? {
+    private suspend fun rpc(cmd: JSONObject, timeoutMs: Long = RPC_TIMEOUT_MS): JSONObject? {
         val id = "rpc-${++requestSeq}"
         cmd.put("id", id)
         withContext(Dispatchers.IO) { writeCommand(cmd) }
         val replies = rpcBus ?: return null
-        return withTimeoutOrNull(RPC_TIMEOUT_MS) {
-            for (line in replies) {
-                val obj = runCatching { JSONObject(line) }.getOrNull() ?: continue
-                if (obj.optString("id") == id) return@withTimeoutOrNull obj
+        return rpcLock.withLock {
+            withTimeoutOrNull(timeoutMs) {
+                for (line in replies) {
+                    val obj = runCatching { JSONObject(line) }.getOrNull() ?: continue
+                    if (obj.optString("id") == id) return@withTimeoutOrNull obj
+                }
+                null
             }
-            null
         }
     }
 
-    override suspend fun send(userText: String, taskId: String?): Flow<AgentEvent> = channelFlow {
+    override suspend fun send(
+        userText: String,
+        taskId: String?,
+        images: List<AgentImageAttachment>,
+    ): Flow<AgentEvent> = channelFlow {
         val config = settings.config
         if (!config.configured) { send(AgentEvent.Failed(AgentFailure.NO_KEY)); return@channelFlow }
 
@@ -398,12 +503,27 @@ class PiAgentChat @Inject constructor(
         var stopFailure: AgentFailure? = null
         try {
             withContext(Dispatchers.IO) {
-                writeCommand(
-                    JSONObject()
-                        .put("id", "req-${++requestSeq}")
-                        .put("type", "prompt")
-                        .put("message", composed),
-                )
+                // The images ride on the prompt command itself, never in the composed text:
+                // base64 in the message would pollute the session and waste tokens, and pi
+                // would not see it as an image. An empty list sends no `images` key at all.
+                val command = JSONObject()
+                    .put("id", "req-${++requestSeq}")
+                    .put("type", "prompt")
+                    .put("message", composed)
+                if (images.isNotEmpty()) {
+                    val attached = JSONArray()
+                    images.forEach { image ->
+                        attached.put(
+                            JSONObject()
+                                .put("type", "image")
+                                .put("data", image.base64)
+                                .put("mimeType", image.mimeType),
+                        )
+                    }
+                    command.put("images", attached)
+                    Log.d(TAG, "prompt with ${images.size} image(s)")
+                }
+                writeCommand(command)
             }
             for (ev in turn.events) {
                 when (ev) {
@@ -467,6 +587,8 @@ class PiAgentChat @Inject constructor(
                     JSONObject().put("type", "set_session_name").put("name", userText.take(TITLE_CHARS)),
                 )
             }
+            // 占用逼近窗口而引擎还没压缩：替它压（不挡 TurnDone，压缩在后台走）
+            maybeAutoCompact()
             val stats = rpc(JSONObject().put("type", "get_session_stats"))
             val data = stats?.optJSONObject("data")
             if (data != null) {
@@ -831,6 +953,11 @@ class PiAgentChat @Inject constructor(
         val pb = ProcessBuilder(
             listOf(
                 binary.absolutePath, "--mode", "rpc",
+                // --provider and --model stay separate: a slash inside the model id
+                // (a local proxy's "llm7/default") must not be split into a provider
+                // pi does not know — pi looks the pair up exactly, and "llm7" is not
+                // in its catalog, so the chat never answers
+                "--provider", PiCatalog.providerKey(config.providerId),
                 "--model", PiCatalog.fullModelId(config),
             ),
         ).directory(nx2a)
@@ -840,8 +967,15 @@ class PiAgentChat @Inject constructor(
         // the engine's home is the assistant's own folder: its models.json, its sessions and its
         // state stay there, and the environment's reset does not touch them
         pb.environment()["HOME"] = engine.home.absolutePath
+        // All of pi's traffic rides the guest proxy — https through CONNECT as
+        // before, and plain http to this phone itself forwarded by the proxy
+        // too. The guest cannot reach the loopback directly, so a local model
+        // proxy (127.0.0.1:8080) is only reachable through it; NO_PROXY is
+        // cleared so pi does not try to bypass the proxy for loopback.
         pb.environment()["http_proxy"] = "http://127.0.0.1:$port"
         pb.environment()["https_proxy"] = pb.environment()["http_proxy"] ?: ""
+        pb.environment()["NO_PROXY"] = ""
+        pb.environment()["no_proxy"] = ""
         pb.environment()["TERM"] = "dumb"
         val (keyName, keyValue) = PiCatalog.keyEnv(config.providerId, config.apiKey)
         pb.environment()[keyName] = keyValue
@@ -1016,9 +1150,17 @@ internal object PiCatalog {
         if (engineManaged(config.providerId)) return null
         val key = providerKey(config.providerId)
         val (envName, _) = keyEnv(config.providerId, config.apiKey)
-        val window = contextWindowFor("$key/${config.modelName}")
-        val model = if (window > 0) """{ "id": "${config.modelName}", "contextWindow": $window }"""
-        else """{ "id": "${config.modelName}" }"""
+        // 玩家填的窗口最大：端点上的模型引擎多半不认识，没这个数它就按 128K 算
+        val window = config.contextWindow.takeIf { it > 0 }
+            ?: contextWindowFor("$key/${config.modelName}")
+        // Pi treats a hand-typed model as text-only until told otherwise: without
+        // `"input": ["text", "image"]` it replaces every attachment with
+        // "(image omitted: model does not support images)" — exactly what GLM did on
+        // 2026-12-01 even though the 1x1 probe passed and the App gate allowed it.
+        // Only known vision models get the flag; a text-only model must stay text-only.
+        val input = if (PiModelList.isKnownVisionModel(config.modelName)) """, "input": ["text", "image"]""" else ""
+        val model = if (window > 0) """{ "id": "${config.modelName}", "contextWindow": $window$input }"""
+        else """{ "id": "${config.modelName}"$input }"""
         return """
             {
               "providers": {

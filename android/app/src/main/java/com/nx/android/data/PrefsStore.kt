@@ -42,15 +42,24 @@ class PrefsStore @Inject constructor(@ApplicationContext ctx: Context) {
         // the imported packs: the folder's path → the game it holds (the path is its identity)
         const val LIB_IMPORTED = "lib.imported"
         const val LIB_MEMORIES_MIGRATED = "lib.memories.migrated"
-        // title ID → how many times the game was exported as an APK (the versionCode offset: a later export
-        // installs over an earlier one)
+        // title ID → how many times the game was exported as a standalone APK (the versionCode offset)
         const val LIB_EXPORTS = "lib.exports"
+
+        /** 导出 APK 走的通道："adb"（无线调试 wire）或 "shizuku" */
+        const val LIB_EXPORT_CHANNEL = "lib.export.channel"
+        /** 档案包的来源："official"（官方）或 "fork"（空 = 官方，选了就记住） */
+        const val PROFILES_SOURCE = "profiles.source"
         // the guided setup
         const val OB_STEP = "ob.step"
         const val OB_LATER = "ob.later"
         const val OB_COMPLETED = "ob.completed"
         // the open-source notice: the player has seen it (once is enough)
         const val OSS_NOTICE_SHOWN = "oss.notice.shown"
+        // the update notice: the version the player said "don't remind me again" about ("" = none);
+        // a newer release than this one still asks
+        const val UPDATE_DISMISSED = "update.dismissed"
+        // the community page: the download route that last succeeded ("" = none yet)
+        const val COMMUNITY_ROUTE = "community.route"
         // the port: the interruption marker and the history
         const val PORT_RUNNING = "port.running"
         const val PLAYER_LAST_START = "player.lastStart"
@@ -70,7 +79,7 @@ class PrefsStore @Inject constructor(@ApplicationContext ctx: Context) {
         const val EXTERNAL_DISPLAY = "display.external"
         // the file provider: the app's own folders are handed to the file managers (on by default)
         const val FILE_PROVIDER = "file.provider"
-        // the assistant's in-game entry: the slim handle on the game screen's left edge (on by default)
+        // the assistant's in-game entry: the slim handle on the game screen's right edge (on by default)
         const val AGENT_BADGE = "agent.badge"
     }
 

@@ -44,8 +44,9 @@ class GameInfoReader(
 
     @Volatile private var current: String = ""
 
-    /** Reads the file. */
-    fun read(file: File, keys: String) {
+    /** Reads the file. [config] is the build core the read should reflect ("" = main): a config
+     *  carries the game's profile, so switching cores re-reads with the new effective tree. */
+    fun read(file: File, keys: String, config: String = "") {
         val path = file.absolutePath
         current = path
         job?.cancel()
@@ -53,7 +54,7 @@ class GameInfoReader(
         error = null
         reading = true
         job = scope.launch {
-            val result = runCatching { inspector.inspect(path, keys) }.getOrNull()
+            val result = runCatching { inspector.inspect(path, keys, config) }.getOrNull()
             if (path != current) return@launch   // the player picked another file: this answer is late
             when (result) {
                 is GameRead.Report -> info = result.info

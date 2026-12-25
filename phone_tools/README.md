@@ -36,6 +36,8 @@ On the phone they live at `$NX2A_REPO/tools/` (`NX2A_REPO` is the app's `files/t
 | `gamespec_pack.py` | a game's case file, packed into a zip the player can hand to the upstream (the document, the files that were changed, the manifest, and the diff against the originals when the case file has them) |
 | `memory_embed.py` | the static embedding model as a lookup table: the model artifact (5.6 MB) turned into a vector for a text, in plain python, no numpy |
 | `memory_search.py` | the search over what this phone knows, plus layered memory loading, task summaries and content fingerprints for reusing unchanged analyses |
+| `config_pack.py` | a build config, exported as a config package: the config folder itself plus the case file, ready to hand to someone who imports it as a coexisting copy |
+| `config_unpack.py` | a config package, imported: validated, then landed as a new config folder alongside the existing ones — no merging, no overwriting |
 
 ## Adding a tool
 

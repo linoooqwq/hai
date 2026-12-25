@@ -143,6 +143,12 @@ fun PhantomFixDialog(onDismiss: () -> Unit) {
                             "adb shell device_config put activity_manager max_phantom_processes 2147483647",
                         style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace,
                     )
+                    CapsuleButton(stringResource(R.string.phantom_manual_confirm), onClick = {
+                        if (PhantomFix.state !is PhantomFix.State.Working) {
+                            PhantomFix.markFixedManually(ctx)
+                            onDismiss()
+                        }
+                    })
                 }
             }
         }

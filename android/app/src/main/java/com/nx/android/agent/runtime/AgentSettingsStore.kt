@@ -34,6 +34,8 @@ class AgentSettingsStore @Inject constructor(
                 apiKey = config.apiKey,
                 // the list of models the endpoint offered stays: the endpoint did not change
                 modelIds = current?.modelIds.orEmpty(),
+                // 玩家填的上下文窗口也跟着走：它写在配置里，不能在一次保存后丢掉
+                contextWindow = config.contextWindow,
             ),
         )
     }

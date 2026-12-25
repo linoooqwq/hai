@@ -128,7 +128,22 @@ static void dm_haptics_android_device(int id) { vibration = id; }
 static void menu_open(int tab) { (void)tab; menu_opens++; }
 static void menu_close(void) {}
 static _Atomic int g_set_rumble, g_set_fps, g_set_sr, g_set_labels, g_fps_ver, g_menu_tab, g_sv_st;
-static _Atomic int g_set_fps_tgt, g_set_gpu_turbo;   // front_android.c: the menu's frame-rate limit (0/60/30) and GPU turbo
+static _Atomic int g_set_gpu_turbo;   // front_android.c: the menu's GPU turbo
+static _Atomic int g_set_framegen, g_set_fg_target = 60, g_set_stretch, g_motion_on = 1, g_set_fps_pin;   // front_android.c: frame generation, its target, Fill screen, Motion aiming, frame-rate pin
+void dm_overlay_redraw(void);   // (defined below, after the menu's statics)
+int vk_lsfg_available(void) { return 0; }   // the null renderer has no LSFG (front_android.c's weak one)
+int dm_framegen_target(void) { return atomic_load(&g_set_fg_target); }
+static void motion_set(int on) { atomic_store(&g_motion_on, on); setenv("DM_MOTION", on ? "1" : "0", 1); }   // front_android.c's, without the sensor lookup
+static void menu_set_fg_choice(int choice) {   // front_android.c's: 60 FPS or no limit (the choice is the target the other way round)
+    if (choice < 0) return;
+    int target = choice ? 0 : 60;
+    if (atomic_exchange(&g_set_fg_target, target) != target) {
+        settings_save();
+        dm_haptics_android_tap();
+    }
+    dm_overlay_redraw();
+}
+static void menu_lossless_import(void) {}   // front_android.c's needs the activity: the harness's row only stands for "another row"
 static _Atomic int g_menu_exit_armed;   // front_android.c: Exit game armed (one press; the next press on it ends the game)
 static int exits;
 void dm_overlay_redraw(void) {}
@@ -409,14 +424,16 @@ int main(int argc, char **argv) {
         assert(atomic_load(&g_menu_exit_armed) == 0);
         return 0;
     }
-    if (test == 13) {   // the frame-rate limit cycles the game's own -> 60 -> 30 and reaches the environment; the GPU turbo toggles the same way
-        assert(atomic_load(&g_set_fps_tgt) == 0 && !getenv("DM_FPS_TARGET"));
-        menu_do(OVM_FPS_TGT);
-        assert(atomic_load(&g_set_fps_tgt) == 60 && getenv("DM_FPS_TARGET") && !strcmp(getenv("DM_FPS_TARGET"), "60"));
-        menu_do(OVM_FPS_TGT);
-        assert(atomic_load(&g_set_fps_tgt) == 30 && !strcmp(getenv("DM_FPS_TARGET"), "30"));
-        menu_do(OVM_FPS_TGT);
-        assert(atomic_load(&g_set_fps_tgt) == 0 && !getenv("DM_FPS_TARGET"));
+    if (test == 13) {   // the frame-rate pin cycles follow -> 60 -> 40 -> 30 -> follow and reaches the environment; the GPU turbo toggles the same way
+        assert(atomic_load(&g_set_fps_pin) == 0 && !getenv("DM_FPS_PIN"));
+        menu_do(OVM_PIN);
+        assert(atomic_load(&g_set_fps_pin) == 60 && getenv("DM_FPS_PIN") && !strcmp(getenv("DM_FPS_PIN"), "60"));
+        menu_do(OVM_PIN);
+        assert(atomic_load(&g_set_fps_pin) == 40 && !strcmp(getenv("DM_FPS_PIN"), "40"));
+        menu_do(OVM_PIN);
+        assert(atomic_load(&g_set_fps_pin) == 30 && !strcmp(getenv("DM_FPS_PIN"), "30"));
+        menu_do(OVM_PIN);
+        assert(atomic_load(&g_set_fps_pin) == 0 && !getenv("DM_FPS_PIN"));
         assert(atomic_load(&g_set_gpu_turbo) == 0 && !getenv("DM_GPU_TURBO"));
         menu_do(OVM_OC);
         assert(atomic_load(&g_set_gpu_turbo) == 1 && getenv("DM_GPU_TURBO") && !strcmp(getenv("DM_GPU_TURBO"), "1"));

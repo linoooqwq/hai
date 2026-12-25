@@ -44,8 +44,10 @@ class UpdateViewModelTest {
 
         viewModel.checkNow()
         viewModel.postpone()
+        viewModel.dismiss()
         assertEquals(1, controller.checkRequests)
         assertEquals(true, controller.later)
+        assertEquals(1, controller.dismissRequests)
     }
 
     private class FakeUpdateController : UpdateController {
@@ -55,8 +57,10 @@ class UpdateViewModelTest {
         override var notes by mutableStateOf("")
         override var later by mutableStateOf(false)
         var checkRequests = 0
+        var dismissRequests = 0
 
         override fun checkNow() { checkRequests++ }
         override fun postpone() { later = true }
+        override fun dismiss() { dismissRequests++ }
     }
 }

@@ -5,79 +5,64 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * The export of a port as a game of its own: the names, the directory the exported game reads, and the env.txt
- * the data folder carries (the rows that pointed inside the pack follow the folder, the shared font travels
- * with it, the row that pointed at the exporting phone's workspace is gone).
- */
+/** The re-export merge: the pack's new env wins per key, the player's own rows survive it */
 class GameApkExportTest {
 
-    private val gameDir = "/storage/emulated/0/Android/data/org.nx2a.t0100bb8017f24000/files"
-
     @Test
-    fun `the exported game reads its own directory`() {
-        assertEquals(gameDir, GameApkExport.gameFilesDir("org.nx2a.t0100bb8017f24000"))
+    fun `the player's own debug rows survive a re-export`() {
+        val old = "# player rows\nDM_VK_ROTATE_180=1\nDM_NVN_FRAMES=600\nDM_LANG=en-US\n"
+        val new = "DM_LANG=ja\nDM_VK_DRIVER=libvulkan_turnip.so\n"
+        val merged = GameApkExport.mergeEnv(new, old)
+        assertTrue(merged.contains("DM_VK_ROTATE_180=1"))
+        assertTrue(merged.contains("DM_NVN_FRAMES=600"))
+        // the new env's language wins, the old row is gone
+        assertTrue(merged.contains("DM_LANG=ja"))
+        assertFalse(merged.contains("DM_LANG=en-US"))
+        assertTrue(merged.contains("DM_VK_DRIVER=libvulkan_turnip.so"))
     }
 
     @Test
-    fun `the rows that point inside the pack follow the game's own directory`() {
-        val env = """
-            # the porter's rows
-            DM_AOC_DIR=/data/user/0/com.nx.android/files/ports/Game-data/aoc
-            DM_SYSDATA=/data/user/0/com.nx.android/files/ports/Game-data/sysdata
-            DM_SHARED_FONT_EXT=/data/user/0/com.nx.android/files/ports/Game-data/nintendo_ext.ttf
-            DM_LANG=zh-Hans
-        """.trimIndent()
-        val out = GameApkExport.envForGameDir(env, gameDir)
-        assertTrue(out.contains("DM_AOC_DIR=$gameDir/aoc"))
-        assertTrue(out.contains("DM_SYSDATA=$gameDir/sysdata"))
-        assertTrue(out.contains("DM_SHARED_FONT_EXT=$gameDir/nintendo_ext.ttf"))
-        assertTrue(out.contains("DM_LANG=zh-Hans"))
-        assertFalse(out.contains("/data/user/0/com.nx.android"))
+    fun `a new row overrides the old row with the same key`() {
+        val merged = GameApkExport.mergeEnv("DM_FPS_LOCKS=60\n", "DM_FPS_LOCKS=30\nDM_VK_ROTATE_180=1\n")
+        assertTrue(merged.contains("DM_FPS_LOCKS=60"))
+        assertFalse(merged.contains("DM_FPS_LOCKS=30"))
+        assertTrue(merged.contains("DM_VK_ROTATE_180=1"))
     }
 
     @Test
-    fun `the shared font travels with the folder`() {
-        val env = "DM_SHARED_FONT=/data/user/0/com.nx.android/files/tool/nxnative/dm/tools/shared_cjk.ttf\n"
-        val out = GameApkExport.envForGameDir(env, gameDir)
-        assertTrue(out.contains("DM_SHARED_FONT=$gameDir/standard.ttf"))
-        assertFalse(out.contains("shared_cjk.ttf"))
+    fun `comments and blank lines survive`() {
+        val merged = GameApkExport.mergeEnv("DM_LANG=en-US\n", "# Written by the porter\n\nDM_VK_ROTATE_180=1\n")
+        assertTrue(merged.contains("# Written by the porter"))
+        assertTrue(merged.contains("\n\n"))
+        assertTrue(merged.contains("DM_VK_ROTATE_180=1"))
+        // a commented-out row is a comment, not a key
+        val commented = GameApkExport.mergeEnv("DM_LANG=en-US\n", "# DM_LANG=ja\nDM_VK_ROTATE_180=1\n")
+        assertTrue(commented.contains("# DM_LANG=ja"))
+        assertTrue(commented.contains("DM_LANG=en-US"))
     }
 
     @Test
-    fun `the row that pointed at the exporting phone's workspace is gone`() {
-        val env = "DM_ROMFS=/data/user/0/com.nx.android/files/work/0100_build/extract/v0/RomFS\nDM_LANG=en\n"
-        val out = GameApkExport.envForGameDir(env, gameDir)
-        assertFalse(out.contains("DM_ROMFS"))
-        // the game's files are inside the folder: the front reads <its own directory>/RomFS
-        assertTrue(out.contains("DM_LANG=en"))
+    fun `an empty old env leaves the new env alone`() {
+        assertEquals("DM_LANG=en-US\n", GameApkExport.mergeEnv("DM_LANG=en-US\n", ""))
+        assertEquals("DM_LANG=en-US\n", GameApkExport.mergeEnv("DM_LANG=en-US\n", "\n"))
     }
 
     @Test
-    fun `a row that points nowhere in the pack stays as it is`() {
-        val env = "DM_VK_DRIVER=libvulkan_freedreno.so\nDM_MENU_BUTTON=0\n"
-        val out = GameApkExport.envForGameDir(env, gameDir)
-        assertTrue(out.contains("DM_VK_DRIVER=libvulkan_freedreno.so"))
-        assertTrue(out.contains("DM_MENU_BUTTON=0"))
+    fun `a new key is appended after the old rows`() {
+        val merged = GameApkExport.mergeEnv(
+            "DM_LANG=en-US\nDM_VK_DRIVER=libvulkan_turnip.so\n", "DM_VK_ROTATE_180=1\n")
+        assertTrue(merged.contains("DM_VK_ROTATE_180=1"))
+        assertTrue(merged.contains("DM_LANG=en-US"))
+        assertTrue(merged.contains("DM_VK_DRIVER=libvulkan_turnip.so"))
+        assertTrue(merged.indexOf("DM_VK_ROTATE_180=1") < merged.indexOf("DM_LANG=en-US"))
     }
 
     @Test
-    fun `a value is read out of the rows`() {
-        val env = "# a comment\nDM_LANG=zh-Hans\nDM_VK_DRIVER=libvulkan_freedreno.so\n"
-        assertEquals("zh-Hans", GameApkExport.envValue(env, "DM_LANG"))
-        assertEquals("libvulkan_freedreno.so", GameApkExport.envValue(env, "DM_VK_DRIVER"))
-        assertEquals(null, GameApkExport.envValue(env, "DM_ROMFS"))
-    }
-
-    @Test
-    fun `the size of a tree is counted without reading it`() {
-        val root = java.io.File.createTempFile("nx2a-tree", ".dir")
-        root.delete()
-        val sub = java.io.File(root, "mods")
-        sub.mkdirs()
-        java.io.File(sub, "main.nso").writeBytes(ByteArray(100))
-        java.io.File(root, "env.txt").writeText("x")
-        assertEquals(101L, GameApkExport.treeBytes(root))
-        root.deleteRecursively()
+    fun `an exporter-owned key the new env dropped does not linger`() {
+        val merged = GameApkExport.mergeEnv(
+            "DM_LANG=en-US\n", "DM_VK_DRIVER=libvulkan_turnip.so\nDM_VK_ROTATE_180=1\n")
+        assertFalse(merged.contains("DM_VK_DRIVER"))
+        assertTrue(merged.contains("DM_VK_ROTATE_180=1"))
+        assertTrue(merged.contains("DM_LANG=en-US"))
     }
 }

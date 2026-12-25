@@ -80,6 +80,29 @@ class PiHistoryMapperTest {
     }
 
     @Test
+    fun `an image part on the player's turn comes back as an attachment`() {
+        val image = JSONObject(
+            mapOf("type" to "image", "data" to "aGVsbG8=", "mimeType" to "image/png"),
+        )
+        val userWithImage = JSONObject().apply {
+            put("role", "user")
+            put(
+                "content",
+                JSONArray()
+                    .put(JSONObject(mapOf("type" to "text", "text" to "看这张图")))
+                    .put(image),
+            )
+        }
+        val out = PiHistoryMapper.map(listOf(userWithImage, assistant(text("答"))))
+
+        assertEquals(2, out.size)
+        assertEquals("看这张图", out[0].text)
+        assertEquals(1, out[0].images.size)
+        assertEquals("aGVsbG8=", out[0].images[0].base64)
+        assertEquals("image/png", out[0].images[0].mimeType)
+    }
+
+    @Test
     fun `a tool turn folds its calls into the answer`() {
         val out = PiHistoryMapper.map(
             listOf(

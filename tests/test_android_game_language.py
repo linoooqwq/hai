@@ -15,7 +15,8 @@ CC = shutil.which('cc')
 
 class AndroidGameLanguage(unittest.TestCase):
     def test_data_pack(self):
-        profile = SimpleNamespace(name='Test Game', id='1', package='org.nx2a.test', env=[], settings={}, requires=[])
+        profile = SimpleNamespace(name='Test Game', id='1', package='org.nx2a.test', env=[], settings={}, requires=[],
+                                  status='playable', graphics='nvn', lan=False)   # the manifest's own rows (android.tsv: status/graphics/lan)
         with tempfile.TemporaryDirectory() as work:
             pack = Path(work) / 'data'
             for language, supported, expected in (

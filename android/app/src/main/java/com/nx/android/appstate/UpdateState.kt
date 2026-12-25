@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.nx.android.data.AppVersion
+import com.nx.android.data.PrefsStore
 import com.nx.android.data.UpdateChecker
 import com.nx.android.domain.UpdateFeed
 import com.nx.android.domain.UpdateVersion
@@ -26,7 +27,10 @@ import javax.inject.Singleton
  * 玩家点「稍后」＝这一次启动不再问；下次冷启动还会问（这是玩家自己的选择，不是永久的拒绝）。
  */
 @Singleton
-class UpdateState @Inject constructor(@ApplicationContext private val context: Context) : UpdateController {
+class UpdateState @Inject constructor(
+    @ApplicationContext private val context: Context,
+    private val prefs: PrefsStore,
+) : UpdateController {
 
     /** 上一次检查的结果 */
     override var phase by mutableStateOf(UpdatePhase.IDLE); private set
@@ -65,6 +69,15 @@ class UpdateState @Inject constructor(@ApplicationContext private val context: C
         later = true
     }
 
+    /**
+     * 玩家说「不再提醒」：把屏幕上这个版本记下来，以后冷启动都不再为它弹框；这一次启动也不再问。
+     * 只针对这个版本：出了比它新的版本还会问；设置页里玩家自己查更新时也照常给真结果。
+     */
+    override fun dismiss() {
+        if (latest.isNotEmpty()) prefs.put(PrefsStore.UPDATE_DISMISSED, latest)
+        later = true
+    }
+
     private suspend fun run(manual: Boolean) {
         phase = UpdatePhase.CHECKING
         val tag = UpdateChecker.latestTag().getOrElse {
@@ -80,6 +93,17 @@ class UpdateState @Inject constructor(@ApplicationContext private val context: C
             latest = ""
             notes = ""
             return
+        }
+        if (!manual) {
+            // 玩家对这个版本（或更老的版本）说了「不再提醒」：冷启动保持安静。比它新的版本还会问；
+            // 玩家自己在设置页查的那一次不受这条限制，照常给真结果。
+            val dismissed = UpdateVersion.parse(prefs.str(PrefsStore.UPDATE_DISMISSED))
+            if (dismissed != null && release <= dismissed) {
+                phase = UpdatePhase.UP_TO_DATE
+                latest = ""
+                notes = ""
+                return
+            }
         }
         latest = release.toString()
         mine = ownText

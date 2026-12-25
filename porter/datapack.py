@@ -76,7 +76,7 @@ def romfs_sizes(d):   # {path in the RomFS: size} of the pack in d, '/'-separate
 
 
 def build(dst, *, profile, version, display, patched, romfs, shaders, aoc=None, sysdata=None, language='en-US', languages=(), package=None, env=(), settings=None, files=None, text=None,
-          icon=None, drivers=None, profile_h=None, pack_base=None, romfs_at=None, exe=None, progress=None):
+          host=None, icon=None, drivers=None, profile_h=None, no_lsfg=None, pack_base=None, romfs_at=None, exe=None, progress=None, built_from=None):
     """Write the pack to dst (replacing it). profile: the AndroidProfile; package: the app's, when not the profile's; env: more env.txt rows, after the profile's; settings: settings.txt values over the profile's;
     languages: supported Switch language codes from the NACP when language is 'system';
     files: {name in the pack: source} (the 60 fps memory writes, fpslock.tsv; the button-icon font; subfolders for the app's mode: host/, drivers/, overlay/, icon.png);
@@ -84,6 +84,7 @@ def build(dst, *, profile, version, display, patched, romfs, shaders, aoc=None, 
     pack_base: where the pack lives on the device (the app's mode carries it in its own folder; else the app's files folder); profile_h: sha256 of the game_profile.h the host was built with (porter host);
     romfs_at: a folder on the device that holds the game's RomFS (the app's mode: the build folder's own RomFS). The pack does not carry the RomFS then: its env.txt says where the host reads it from,
     and the manifest says the same, so the app knows the pack needs that folder.
+    built_from: the build config the pack was built from ({kind: config, folder, title, digest, at} or {kind: main}) - a rebuild compiles with that config again.
     Returns the manifest"""
     package = package or profile.package
     if romfs_at: romfs = None   # the RomFS is read from that folder, not from the pack
@@ -137,12 +138,18 @@ def build(dst, *, profile, version, display, patched, romfs, shaders, aoc=None, 
     # folder (the host: runtimes/<title id>/libdmhost.so, or host/libdmhost.so inside the pack), and the runtime's
     # marker (where the game's files live: the RomFS is not in the pack).
     man = dict(title_id=profile.id, name=profile.name, package=package, version=version, display=display, language=language, requires=profile.requires,
+               status=profile.status,   # the profile's own state (playable / wip / boots / experimental): the app tells the player what to expect
+               graphics=profile.graphics, lan=profile.lan,   # what the game needs: its graphics API, and whether it plays over the local network
                files=n, bytes=b, dlc=sorted(int(p.name) for p in aoc.iterdir() if p.is_dir() and p.name.isdigit()) if aoc else [],
                sysdata=sorted(p.name for p in sysdata.iterdir() if p.is_dir()) if sysdata else [], made=time.strftime('%Y-%m-%d %H:%M:%S'))
+    if host: man['host'] = host         # the app's mode: the game's host (libdmplay.so) in the pack, the app copies it into its private folder to run the game
     if icon: man['icon'] = icon
     if drivers: man['drivers'] = list(drivers)
     if exe: man['exe'] = exe   # the Linux line's own executable in the pack (host/dmhost), which the launcher runs
     if profile_h: man['profile_h'] = profile_h
+    if no_lsfg is not None: man['no_lsfg'] = bool(no_lsfg)   # the runtime build's lsfg switch: part of the build fingerprint
+    if romfs_at: man['romfs_at'] = romfs_at   # the folder the RomFS is read from: the pack does not carry it, so the app checks that folder before the game runs
+    if built_from: man['built_from'] = built_from   # the build config the pack was built from: a rebuild compiles with that config again, not whatever happens to be selected later
     if parts := {p: k for p in SEEDABLE if (k := part_key(tmp, p))}: man['parts'] = parts   # the content keys install's seeding compares
     (tmp / MANIFEST).write_text(json.dumps(man, indent=2), encoding='utf-8')
     # the exported saves (the player's backups) are not the build's own: the pack is rebuilt whole, so they are put aside and put back

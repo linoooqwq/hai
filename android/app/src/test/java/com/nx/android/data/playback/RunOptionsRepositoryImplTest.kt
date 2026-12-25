@@ -4,6 +4,7 @@ import com.nx.android.domain.drivers.Driver
 import com.nx.android.domain.drivers.DriverNote
 import com.nx.android.domain.drivers.DriverRelease
 import com.nx.android.domain.drivers.DriverRepository
+import com.nx.android.domain.playback.EnvSwitchChoice
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -17,6 +18,29 @@ import java.nio.file.Files
 
 class RunOptionsRepositoryImplTest {
     @Test
+    fun `the external display switch round-trips and survives other edits`() = runBlocking {
+        val root = Files.createTempDirectory("nx2a-run-options-ext").toFile()
+        try {
+            val pack = File(root, "pack").apply { mkdirs() }
+            File(pack, "env.txt").writeText("# profile row\nDM_ROOT=/sdcard/x\n")
+            val repository = RunOptionsRepositoryImpl(Dispatchers.Unconfined, FakeDrivers(null))
+
+            assertEquals(false, repository.read(pack).externalDisplay)
+            repository.update(pack, null, null, EnvSwitchChoice.FOLLOW, EnvSwitchChoice.FOLLOW, EnvSwitchChoice.FOLLOW, true)
+            assertEquals(true, repository.read(pack).externalDisplay)
+            // an edit that names the switch keeps it on
+            repository.update(pack, "ja", null, EnvSwitchChoice.FOLLOW, EnvSwitchChoice.FOLLOW, EnvSwitchChoice.FOLLOW, true)
+            assertEquals(true, repository.read(pack).externalDisplay)
+            val env = File(pack, "env.txt").readText()
+            assertTrue(env.contains("NX2A_EXTERNAL_DISPLAY=1"))
+            assertTrue(env.contains("DM_LANG=ja"))
+            assertTrue(env.contains("DM_ROOT=/sdcard/x"))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `updates retain unrelated env rows and become visible on the next read`() = runBlocking {
         val root = Files.createTempDirectory("nx2a-run-options").toFile()
         try {
@@ -28,7 +52,7 @@ class RunOptionsRepositoryImplTest {
             val repository = RunOptionsRepositoryImpl(Dispatchers.Unconfined, FakeDrivers(null))
 
             val loaded = repository.read(pack)
-            val updated = repository.update(pack, "ja", "included.so")
+            val updated = repository.update(pack, "ja", "included.so", EnvSwitchChoice.FOLLOW, EnvSwitchChoice.FOLLOW, EnvSwitchChoice.FOLLOW, false)
             val after = repository.read(pack)
 
             assertEquals(listOf("en-US" to "English", "ja" to "Japanese"), loaded.languages)

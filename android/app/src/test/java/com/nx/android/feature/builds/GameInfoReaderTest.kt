@@ -114,7 +114,7 @@ class GameInfoReaderTest {
         val answers = HashMap<String, GameRead>()
         val gates = HashMap<String, CompletableDeferred<GameRead>>()
 
-        override suspend fun inspect(gameFile: String, keys: String): GameRead {
+        override suspend fun inspect(gameFile: String, keys: String, config: String): GameRead {
             calls += gameFile
             gates[gameFile]?.let { return it.await() }
             return answers[gameFile] ?: GameRead.Failed("", GameRead.Kind.NO_ANSWER)

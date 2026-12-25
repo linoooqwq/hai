@@ -23,7 +23,7 @@ import javax.net.ssl.SSLSocket
  * The key is the App's own (made once, kept out of the backups); the player pairs it once with
  * a pairing code, and the pairing holds until the key is forgotten.
  */
-object AdbChannels {
+object AdbChannels : ShellChannel {
     private const val LOOPBACK = "127.0.0.1"
     private const val TAG = "nx2a-adb"
 
@@ -102,7 +102,7 @@ object AdbChannels {
         }
     }
 
-    fun exec(ctx: Context, command: String, timeoutMs: Long = 30_000): String =
+    override fun exec(ctx: Context, command: String, timeoutMs: Long): String =
         run(ctx, command, null, {}, timeoutMs.toInt())
 
     /**
@@ -112,18 +112,30 @@ object AdbChannels {
      * install -S`, the data goes to a tar that unpacks where it lands. [onSent] reports how much has gone (a
      * game's data takes minutes, and the player watches it move).
      */
-    fun exec(ctx: Context, command: String, input: InputStream?,
-             onSent: (Long) -> Unit = {}, timeoutMs: Long = 30_000): String =
+    override fun exec(ctx: Context, command: String, input: InputStream?,
+             onSent: (Long) -> Unit, timeoutMs: Long): String =
         run(ctx, command, input, onSent, timeoutMs.toInt())
 
     /** The channel's state: ready / wireless debugging off (no port) / the key never paired (AUTH asked). */
-    fun state(ctx: Context): ChannelState {
+    override fun state(ctx: Context): ChannelState {
         val port = connectPort(ctx) ?: return ChannelState.OFF
+        val wire = wire(ctx)
         return try {
-            AdbWire(key(ctx), ConscryptTls, "nx2a@${Build.MODEL}").exec(LOOPBACK, port, "echo nx2a", 10_000)
+            wire.exec(LOOPBACK, port, "echo nx2a", 10_000)
             ChannelState.READY
         } catch (e: IOException) {
-            if (e.message?.contains("AUTH") == true) ChannelState.UNPAIRED else ChannelState.OFF
+            if (e.message?.contains("AUTH") == true) return ChannelState.UNPAIRED
+            // 属性里的 TLS 端口可能是残留旧值：探测也跟 run() 一样找 mDNS 现役端口再试一次
+            val mdnsPort = mdnsConnectPort(ctx) ?: return ChannelState.OFF
+            Log.i(TAG, "the property port ($port) refused the probe; mDNS says $mdnsPort — retrying there")
+            try {
+                wire.exec(LOOPBACK, mdnsPort, "echo nx2a", 10_000)
+                ChannelState.READY
+            } catch (e2: IOException) {
+                if (e2.message?.contains("AUTH") == true) ChannelState.UNPAIRED else ChannelState.OFF
+            } catch (e2: Exception) {
+                ChannelState.OFF
+            }
         } catch (e: Exception) {
             ChannelState.OFF
         }

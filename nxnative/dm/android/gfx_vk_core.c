@@ -328,7 +328,7 @@ void vk_init(void) {
     V.has_custom_border = fcb.customBorderColors && has_ext(ex, ne, "VK_EXT_custom_border_color");
     V.has_robust2 = fr2.nullDescriptor && has_ext(ex, ne, "VK_EXT_robustness2");
     V.has_depth_clip_ctl = fdc.depthClipControl && has_ext(ex, ne, "VK_EXT_depth_clip_control");
-    V.has_dtiming = has_ext(ex, ne, "VK_GOOGLE_display_timing");   // frame pacing on the display (gfx_vk_present.c pace_*)
+    V.has_dtiming = !vk_quirk(VQ_NO_DTIMING) && has_ext(ex, ne, "VK_GOOGLE_display_timing");   // frame pacing on the display (gfx_vk_present.c pace_*); off on Turnip (VQ_NO_DTIMING: the driver crashes on the present thread with the entries)
     V.has_bc = ff.features.textureCompressionBC; V.has_astc = ff.features.textureCompressionASTC_LDR; V.has_gs = ff.features.geometryShader;
     V.has_gs_pointsize = ff.features.shaderTessellationAndGeometryPointSize;
     { const char *e = getenv("DM_VK_X_BC_CPU"); if (e && atoi(e)) V.has_bc = 0; }   // (start-up) BC textures decoded on the CPU as on a device without them (gfx_vk_tex.c bc_decode)
@@ -1191,9 +1191,9 @@ static vkpool_t *pool_find(uint64_t addr, uint64_t len, int back) {
         if (g_pool_slots) { vkpool_t *p = c.p[ck]; if (p && addr >= p->lo && addr + len <= p->hi && !__atomic_load_n(&p->has_inner, __ATOMIC_ACQUIRE)) return p; }
         for (int i = 0; i < 4; i++) { vkpool_t *p = c.last[i]; if (p && addr >= p->lo && addr + len <= p->hi && !__atomic_load_n(&p->has_inner, __ATOMIC_ACQUIRE)) { c.p[ck] = p; return p; } }
     }
-    vkpool_t *r; int across, lazy; uint64_t serial;
+    vkpool_t *r; int across, lazy, st; uint64_t serial;
 again:   // (pool_back found another pool in the entry: the one looked up was removed meanwhile)
-    r = NULL; across = 0; lazy = 0; serial = 0;
+    r = NULL; across = 0; lazy = 0; st = 0; serial = 0;
     pthread_rwlock_rdlock(&g_pool_mu);
     int lo = 0, hi = g_npool;   // the last pool by lo that starts at or below addr
     while (lo < hi) { int m = (lo + hi) / 2; if (g_pool[g_pool_ord[m]].lo <= addr) lo = m + 1; else hi = m; }
@@ -1201,10 +1201,16 @@ again:   // (pool_back found another pool in the entry: the one looked up was re
     if (!r)   // not in that one: the scan as before (pools over the same memory, and the range across two chunks it reports)
         for (int i = 0; i < g_npool; i++) if (addr >= g_pool[i].lo && addr + len <= g_pool[i].hi) { r = &g_pool[i]; break; }
                                            else if (addr >= g_pool[i].lo && addr < g_pool[i].hi && addr + len <= g_pool[i].end) across = 1;
-    if (r) { serial = r->serial; lazy = __atomic_load_n(&r->lazy, __ATOMIC_ACQUIRE); if (lazy == 1 && r->lazy_at && pool_ns() < r->lazy_at) lazy = 2; }
+    if (r) { serial = r->serial; st = __atomic_load_n(&r->lazy, __ATOMIC_ACQUIRE); lazy = st; if (st == 1 && r->lazy_at && pool_ns() < r->lazy_at) lazy = 2; }
     pthread_rwlock_unlock(&g_pool_mu);
     if (lazy && !back) return r;   // (not kept in the cache, which holds pools with their buffer)
-    if (lazy == 2) r = NULL;   // its buffer could not be made (pool_back said why), for now or for good
+    if (lazy == 2) {
+        if (back && st == 1) {   // deferred (pool_back's rc==2: the host wrote into it in the last second, a file read may still be writing): a draw, copy or update needs its buffer now, so wait out the window (bounded, at most the 1 s it lasts) and make it, instead of returning NULL and skipping the draw
+            uint64_t until = r->lazy_at;
+            while (pool_ns() < until) { struct timespec ts; uint64_t d = until - pool_ns(); if (d > 50000000ull) d = 50000000ull; ts.tv_sec = (time_t)(d / 1000000000ull); ts.tv_nsec = (long)(d % 1000000000ull); nanosleep(&ts, NULL); }
+            int b = pool_back(r, serial); if (b > 0) goto again; if (b) r = NULL;   // (still no buffer after the wait: the zero-buffer/skip behaviour, as before)
+        } else r = NULL;   // its buffer could not be made (pool_back said why), for now or for good
+    }
     else if (lazy) { int b = pool_back(r, serial); if (b > 0) goto again; if (b) r = NULL; }
     if (r && back && !__atomic_load_n(&r->used, __ATOMIC_RELAXED) && !__atomic_exchange_n(&r->used, 1, __ATOMIC_RELAXED)) __atomic_fetch_add(&g_used_bytes, r->hi - r->lo, __ATOMIC_RELAXED);
     if (r) { if (c.gen != g) { memset(&c, 0, sizeof c); c.gen = g; } c.p[ck] = r; memmove(&c.last[1], &c.last[0], 3 * sizeof *c.last); c.last[0] = r; }

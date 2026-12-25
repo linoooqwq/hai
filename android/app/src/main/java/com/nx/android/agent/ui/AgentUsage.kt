@@ -33,6 +33,9 @@ internal fun AgentUsageDialog(
     session: AgentTokenUsage,
     subagents: AgentTokenUsage,
     subagentRuns: Int,
+    compacting: Boolean = false,
+    compactFailed: Boolean = false,
+    onCompact: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     AlertDialog(
@@ -54,6 +57,26 @@ internal fun AgentUsageDialog(
                         formatUsageTokens(contextTokens)
                     },
                 )
+                // 主会话的压缩开关：占用逼近窗口时按一下，旧轮次摘要成一条，长项目在原地继续
+                // （引擎只给子代理自动压缩，主会话的这个开关是玩家自己的自救）
+                if (contextWindow > 0 && contextTokens > 0) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        TextButton(onClick = onCompact, enabled = !compacting) {
+                            Text(
+                                stringResource(
+                                    if (compacting) R.string.agent_usage_compacting else R.string.agent_usage_compact,
+                                ),
+                            )
+                        }
+                        if (compactFailed) {
+                            Text(
+                                stringResource(R.string.agent_usage_compact_failed),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+                }
                 UsageBlock(
                     label = stringResource(R.string.agent_usage_session),
                     usage = session,

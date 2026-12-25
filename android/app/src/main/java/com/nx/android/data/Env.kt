@@ -53,6 +53,7 @@ class Env @Inject constructor(@ApplicationContext private val ctx: Context, priv
     val files = paths.files
     val rootfs = paths.rootfs
     val tool = paths.tool
+    val configs = paths.configs
     val home = paths.home
     val nxHome = paths.nxHome
     val tmp = paths.tmp
@@ -103,6 +104,9 @@ class Env @Inject constructor(@ApplicationContext private val ctx: Context, priv
             "NX2A_HOME" to nxHome.absolutePath,
             "NX2A_NDK" to "${tool}/toolchain/ndk",
             "NX2A_REPO" to tool.absolutePath,
+            // the build configs (one folder per config): outside the payload's replacement area, the
+            // environment's rebuild never touches it
+            "NX2A_CONFIGS" to paths.configs.absolutePath,
             // the build tools' own folder: the pipeline needs its libraries (the toolchain's libshaderc, which glslc
             // needs). The layout here is the app's business, so the app says where it is.
             "NX2A_TOOLCHAIN" to "${tool}/toolchain",

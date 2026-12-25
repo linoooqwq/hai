@@ -31,7 +31,24 @@ val jniLibsDir = rootProject.layout.projectDirectory.dir("../packaging/android-a
 fun envOf(name: String) = System.getenv(name)?.takeIf { it.isNotBlank() }
 val nx2aKeystore = File(envOf("NX2A_KEYSTORE") ?: "${System.getProperty("user.home")}/.android/nx2android.keystore")
 
+// -PnxLsfg=false: the host the app builds on the device is built without the frame generation (the lsfg/ folder):
+// the host is then smaller and the frame generation reports that it is not in this build. The default is the current
+// behaviour: the code is linked. The license is the same either way (GPL-3.0-or-later, android/NOTICE.md).
+val nxLsfg = (project.findProperty("nxLsfg") as String?)?.toBooleanStrictOrNull() ?: true
 
+// One revision source for the APK and its bundled porter.
+val playerApiRevision = Regex("(?m)^PLAYER_API_REVISION = ([1-9][0-9]*)$")
+    .find(rootProject.file("../porter/revision.py").readText())!!.groupValues[1].toInt()
+val revisionSources = layout.buildDirectory.dir("generated/playerApiRevision")
+val generatePlayerApiRevision by tasks.registering {
+    inputs.file(rootProject.file("../porter/revision.py"))
+    outputs.dir(revisionSources)
+    doLast {
+        val target = revisionSources.get().file("com/nx/android/domain/PlayerApiRevision.java").asFile
+        target.parentFile.mkdirs()
+        target.writeText("package com.nx.android.domain;\n\npublic final class PlayerApiRevision { public static final int CURRENT = $playerApiRevision; private PlayerApiRevision() {} }\n")
+    }
+}
 // The list of the games the porter knows (docs/PORT_CHECKLIST.md): the build page shows it, so the
 // doc goes into the app's assets. The doc is made from the profiles (docs/gen_tables.py) and copied
 // here at build time: the app shows the list of the commit it was built from, and the repo keeps one
@@ -43,7 +60,7 @@ val copyGameList by tasks.registering(Copy::class) {
     rename { "port_checklist.md" }
 }
 
-tasks.named("preBuild").configure { dependsOn(copyGameList) }
+tasks.named("preBuild").configure { dependsOn(generatePlayerApiRevision, copyGameList) }
 
 android {
     namespace = "com.nx.android"
@@ -61,20 +78,25 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.nx.arm"
+        applicationId = "com.nx.android"
         minSdk = 26
         // SDK 29 from the platform enforces W^X for app data: the guest programs under files/rootfs could not
         // be exec'd at all. The app is not on Google Play (it ships as an APK from the project's releases).
         targetSdk = 28
         // The version the release's tag carries, without the "v": v0.3.0-alpha02 -> 0.3.0-alpha02. The update
         // check compares the two, so the app can tell which release is newer than the one running.
-        versionCode = 23
-        versionName = "0.4.1-alpha03"
+        versionCode = 40
+        versionName = "0.4.1-alpha20"
         ndk { abiFilters += listOf("arm64-v8a") }
+        // -PnxLsfg=false: the host the app builds is built without the frame generation (the lsfg/ folder): the host
+        // is then smaller and the frame generation reports that it is not in this build. The default is the current
+        // behaviour: the code is linked. The license is the same either way (GPL-3.0-or-later, android/NOTICE.md).
+        buildConfigField("boolean", "NX_LSFG", nxLsfg.toString())
     }
 
     sourceSets {
         getByName("main") {
+            java.srcDir(revisionSources.get().asFile)
             // The list of the games the porter knows: copied into the assets by the task above
             assets.srcDir(gameListAssets.get().asFile)
             // The payload (the environment in one archive, the driver): built by packaging/android-apk/build_assets.py.
@@ -110,6 +132,8 @@ android {
     // The screen is Jetpack Compose (Material 3).
     buildFeatures {
         compose = true
+        // The frame generation's switch (NX_LSFG) is read by the app: the host is built on the device when a game is
+        // ported, and the copyleft component of that build is chosen here (see android/NOTICE.md).
         buildConfig = true
     }
 
@@ -164,6 +188,12 @@ android {
         // platform's Conscrypt does not export: the app pairs with itself to switch off Android's
         // child-process limit (data/PhantomFix.kt)
         implementation("org.conscrypt:conscrypt-android:2.7.0")
+        // The Shizuku channel (data/ShizukuChannel.kt): a second shell channel beside the app's own
+        // adb wire — the export's install and data move can ride on it when the player runs Shizuku.
+        // provider declares ShizukuProvider (added in the manifest): the manager hands this process
+        // the server's binder through it.
+        implementation("dev.rikka.shizuku:api:13.1.5")
+        implementation("dev.rikka.shizuku:provider:13.1.5")
         testImplementation("junit:junit:4.13.2")
         testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
         // the porter's progress events and the data pack's manifest are JSON: the JVM tests parse them with

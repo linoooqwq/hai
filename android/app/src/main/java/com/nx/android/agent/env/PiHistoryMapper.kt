@@ -1,5 +1,6 @@
 package com.nx.android.agent.env
 
+import com.nx.android.agent.AgentImageAttachment
 import com.nx.android.agent.AgentMessage
 import com.nx.android.agent.AgentNotification
 import com.nx.android.agent.AgentRole
@@ -20,6 +21,7 @@ import org.json.JSONObject
  * - assistant 的 text 部件拼成回答正文，toolCall 部件开一张工具卡
  * - toolResult 按 toolCallId 对回卡片：isError 定成败，首段文字当结果摘要
  * - custom 的子 Agent 完成通知 → 一张通知卡片（别的 custom 消息照旧忽略）
+ * - compactionSummary 的压缩摘要 → 一条助手消息（玩家看得见「前面被压缩成了什么」）
  * - 每条 assistant 的 usage.output 累加 = 这一轮回答自己生成的量
  * - 玩家的话剥掉注入块（[本机状态]/[助手记忆]/[页面上下文]），只留「玩家说：」后面的部分
  * - 一轮没收尾（引擎没了：最后没有 stopReason 为 stop/aborted 的 assistant）→ 玩家那条标
@@ -39,6 +41,7 @@ object PiHistoryMapper {
 
         // 正在归拢的一轮
         var question: String? = null
+        var questionImages = mutableListOf<AgentImageAttachment>()
         var cards = mutableListOf<AgentToolCard>()
         var text = StringBuilder()
         var thinking = StringBuilder()
@@ -48,7 +51,10 @@ object PiHistoryMapper {
 
         fun closeTurn() {
             val words = question ?: return
-            out += AgentMessage(nextId++, AgentRole.USER, words, pending = !terminated)
+            out += AgentMessage(
+                nextId++, AgentRole.USER, words,
+                images = questionImages.toList(), pending = !terminated,
+            )
             if (text.isNotEmpty() || cards.isNotEmpty() || notices.isNotEmpty() || thinking.isNotEmpty()) {
                 out += AgentMessage(
                     nextId++, AgentRole.ASSISTANT, text.toString(),
@@ -62,6 +68,7 @@ object PiHistoryMapper {
             tokens = 0L
             terminated = false
             notices.clear()
+            questionImages = mutableListOf()
         }
 
         for (raw in messages) {
@@ -71,6 +78,7 @@ object PiHistoryMapper {
                 "user" -> {
                     closeTurn()
                     question = playerWords(raw)
+                    questionImages = playerImages(raw)
                 }
 
                 "assistant" -> {
@@ -118,6 +126,17 @@ object PiHistoryMapper {
                     }
                 }
 
+                // 压缩的摘要：引擎把旧轮次收成的一段，落在被裁掉的位置（通常在一轮的开头）。
+                // 它不是谁说的话，但玩家看得见「前面被压缩成了什么」——单独一条助手消息，
+                // 带上压缩标记（UI 给它一个「已压缩」的标签，不然它就是一条普通回答）。
+                "compactionSummary" -> {
+                    closeTurn()
+                    val summary = raw.optString("summary").trim()
+                    if (summary.isNotEmpty()) {
+                        out += AgentMessage(nextId++, AgentRole.ASSISTANT, summary, compaction = true)
+                    }
+                }
+
                 "toolResult" -> {
                     if (question == null) continue
                     val idx = cards.indexOfFirst { it.id == raw.optString("toolCallId") }
@@ -148,6 +167,34 @@ object PiHistoryMapper {
         }
         val words = joined.toString()
         return if (words.contains(PLAYER_SAYS)) words.substringAfterLast(PLAYER_SAYS).trim() else words
+    }
+
+    /**
+     * The player's pictures: the `image` parts of the same message, in order.
+     *
+     * pi stores them as ImageContent (`{type: "image", data: "<base64>", mimeType}`) in the
+     * session file, so a reopened conversation can show the thumbnails again without the app
+     * keeping a copy of its own. The dimensions are unknown here — the bubble only needs the
+     * base64 to decode a thumbnail from.
+     */
+    private fun playerImages(m: JSONObject): MutableList<AgentImageAttachment> {
+        val out = mutableListOf<AgentImageAttachment>()
+        val parts = m.optJSONArray("content") ?: return out
+        for (i in 0 until parts.length()) {
+            val p = parts.optJSONObject(i) ?: continue
+            if (p.optString("type") != "image") continue
+            val data = p.optString("data")
+            if (data.isBlank()) continue
+            out += AgentImageAttachment(
+                id = "history-$i",
+                fileName = "image",
+                mimeType = p.optString("mimeType").ifBlank { "image/png" },
+                base64 = data,
+                width = 0,
+                height = 0,
+            )
+        }
+        return out
     }
 
     /** 结果摘要：首个文本部件。 */

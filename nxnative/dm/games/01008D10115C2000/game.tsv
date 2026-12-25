@@ -1,0 +1,36 @@
+# Hermitage: Strange Case Files (Unity 2019.4 IL2CPP, CRIWARE, FMOD), SDK 11, 1.0.0 (v0).
+# The profile started as the survey's provisional one (dm/games/profile_guess.py), checked by hand against the survey at
+# bring-up: the modules and build IDs below match it, and the game plays on the phone (android.tsv).
+
+# ---- Identity ----
+title_id	01008D10115C2000
+program_id	01008D10115C2000
+
+# ---- App ----
+name	Hermitage: Strange Case Files
+ipa	HermitageStrangeCaseFiles.ipa
+app_category	public.app-category.games
+
+# ---- Versions ----
+build	v0	1.0.0	main=4065139acea34e49ad19ef8c16b81837	subsdk0=507f19d1240d09d00992248e8a0fd77e	sdk=2d369d9999e3e10e665106f840ffff9b
+package	v0
+shader_versions	v0
+
+# ---- Files ----
+# every module main imports from
+modules	main subsdk0 sdk
+romfs_marker	Data/resources.assets.resS
+zip_store	.acb:.assets:.awb:.resource:.ress:.metallib
+
+# ---- Memory ----
+# the NPDM declares 16 MB of system resource (virtual address memory) and main sets a heap: a 5 GB block with a large alias region; the heap check sizes the heap region from the heap the game asks for
+mem_reserve	0x140000000
+mem_alias	0x118000000
+mem_stack	0x10000000
+app_pool	0xCD500000
+# the NPDM declares 16 MB of system resource
+sys_resource	0x1000000
+
+# ---- Shader split ----
+shader_groups	/Data/=data
+shader_note	Hermitage: Strange Case Files shaders

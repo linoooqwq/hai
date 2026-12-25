@@ -203,9 +203,8 @@ class DataPack(unittest.TestCase):
             self.assertIn('DM_LANG=ja', env); self.assertIn(f'DM_AOC_DIR={t / "out-data"}/aoc', env)   # the pack's own folder
             self.assertEqual((o / 'settings.txt').read_text(encoding='utf-8'), 'docked=0\noverlay=1\nrumble=1\n')
             self.assertEqual((man['files'], man['bytes'], man['dlc'], man['requires']), (4, 35, [1], ['bcn']))   # the installer checks requires
-            # the profile's state and what the game needs are not in the manifest: the pack carries the profile
-            # (profile/<title id>/), and the app reads it there (a pack without it falls back to the manifest's rows)
-            self.assertNotIn('status', man); self.assertNotIn('graphics', man); self.assertNotIn('lan', man)
+            self.assertEqual(man['status'], p.status)   # the app tells the player what to expect (an experimental port says so)
+            self.assertIn('graphics', man); self.assertIn('lan', man)   # what the game needs: the library page shows it from the pack
             self.assertEqual(datapack.read_manifest(o)['package'], 'org.nx2a.neo')
             datapack.build(t / 'touch-data', profile=p, version='v196608', display='1.03', patched=t / 'patched', romfs=t / 'romfs', shaders=t / 'shaders.dmsv',
                            settings=pipeline.TOUCH_SETTINGS)   # --touch: the gamepad starts hidden, the profile's other settings stay
@@ -299,7 +298,8 @@ class DataPack(unittest.TestCase):
             o = t / 'out-data'
             self.assertFalse((o / 'RomFS').exists())                       # the pack does not carry the game's files
             self.assertIn(f'DM_ROMFS={t / "romfs"}', (o / 'env.txt').read_text(encoding='utf-8'))   # the host reads them from there
-            self.assertNotIn('romfs_at', man)   # where the game's files live is in the runtime's marker, not the manifest
+            self.assertEqual(man['romfs_at'], str(t / 'romfs'))            # the app checks that folder before the game runs
+            self.assertEqual(datapack.read_manifest(o)['romfs_at'], str(t / 'romfs'))
             from porter.runtime_update import build_marker
             self.assertEqual(build_marker('h', str(t / 'romfs'))['romfs'], str(t / 'romfs'))   # the marker says it
             self.assertNotIn('romfs_at', datapack.build(t / 'pc-data', profile=p, version='v196608', display='1.03', patched=t / 'patched', romfs=t / 'romfs', shaders=t / 'shaders.dmsv'))   # the PC flow's pack carries its own RomFS
@@ -620,7 +620,6 @@ class Misc(unittest.TestCase):
         from porter import phone_cli
         self.assertTrue(phone_cli._parser().parse_args(['port', 'x']).app); self.assertTrue(phone_cli._parser().parse_args(['port', 'x', '--app']).app)
         self.assertFalse(phone_cli._parser().parse_args(['port', 'x', '--game-apk']).app)
-        self.assertNotIn('app', pipeline.Options.__dataclass_fields__)   # the pipeline's own Options is untouched: the CLI decides the mode
         err = io.StringIO()
         with contextlib.redirect_stderr(err), self.assertRaises(SystemExit): phone_cli._parser().parse_args(['port', 'x', '--app', '--game-apk'])
 

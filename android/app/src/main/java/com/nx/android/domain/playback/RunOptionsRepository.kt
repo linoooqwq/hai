@@ -16,6 +16,7 @@ data class RunOptionsSnapshot(
     val replay: EnvSwitchChoice = EnvSwitchChoice.FOLLOW,
     val menuButton: EnvSwitchChoice = EnvSwitchChoice.FOLLOW,
     val movieFast: EnvSwitchChoice = EnvSwitchChoice.FOLLOW,
+    val externalDisplay: Boolean = false,
 ) {
     fun driverChoices(installed: List<Pair<String, String>>): List<Pair<String, String?>> =
         listOf("" to null) + installed + packDrivers.map { it to it }
@@ -28,5 +29,6 @@ interface RunOptionsRepository {
         replay: EnvSwitchChoice = EnvSwitchChoice.FOLLOW,
         menuButton: EnvSwitchChoice = EnvSwitchChoice.FOLLOW,
         movieFast: EnvSwitchChoice = EnvSwitchChoice.FOLLOW,
+        externalDisplay: Boolean = false,
     ): RunOptionsSnapshot
 }

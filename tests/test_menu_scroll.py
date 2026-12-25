@@ -40,6 +40,8 @@ int dm_overlay_custom(int l,int c,float*x,float*y,float*s) {(void)l;(void)c;(voi
 int dm_menu_audio_available(void) { return 0; }
 int dm_menu_exit_armed(void) { return 0; }
 int dm_overlay_stick_zone(void) { return 0; }   // (the Stick area row's segments)
+int dm_overlay_stretch(void) { return 0; }   // (the merged panel reads it for the Fill screen row; the host's own value lives in front_android.c)
+int dm_menu_lossless_import_available(void) { return 0; }   // (no Lossless.dll import in this harness: the FG import row stays out)
 int dm_save_note(char *s,int n) { if(n)s[0]=0;return OVX_IDLE; }
 ''' + draw + menu + r'''
 int main(int argc,char **argv) {
@@ -52,14 +54,18 @@ int main(int argc,char **argv) {
         float p[4];ov_menu_rect(screens[k][0],screens[k][1],p);
         unsigned w=(unsigned)(p[2]/2)+1,h=(unsigned)(p[3]/2)+1;
         uint8_t *pixels=calloc((size_t)w*h,4);assert(pixels);
-        int state=(1<<8)|(((60-OV_OPACITY_MIN)/5)<<9)|(3<<13);
+        // The Gamepad tab (tab 0): its first row is Show gamepad, its Opacity slider sits at row 2 and
+        // scrolls (6 body rows, 1 to scroll) — the merged Game tab has no slider row (its row 3 is the
+        // frame-rate pin), so the shifted-slider check lives here. Opacity 65% puts the knob at 75% of
+        // the track ((65-20)/(80-20)).
+        int state=(((65-OV_OPACITY_MIN)/5)<<9)|(3<<13);
         ov_canvas cv={pixels,w,0,0,w,h};ov_menu_panel(&cv,state,0);
         float r[4];ov_menu_rowrect((float[4]){0,0,w,h},1,r);
         // Compare the actual body label to a reference drawn at the intended scale in this language.
         uint8_t *expected=calloc((size_t)w*h,4);assert(expected);
         ov_canvas reference={expected,w,0,0,w,h};
         int scale=(int)fmaxf(1,roundf(r[3]*.30f/PF_CAP));
-        cv_text(&reference,r[0]+r[3]*.15f,r[1]+r[3]/2,chinese?"显示帧率":"Show FPS",scale,C_DIM);
+        cv_text(&reference,r[0]+r[3]*.15f,r[1]+r[3]/2,chinese?"显示手柄":"Show gamepad",scale,C_DIM);
         unsigned ink=0;
         for(unsigned y=(unsigned)r[1];y<r[1]+r[3];y++) for(unsigned x=(unsigned)r[0];x<r[0]+r[2]*.36f;x++) {
             size_t i=4*((size_t)y*w+x);
@@ -73,10 +79,10 @@ int main(int argc,char **argv) {
         for(int position=1;position<=OVM_SCROLL_UNITS;position+=137) {
             memset(pixels,0,(size_t)w*h*4);ov_menu_panel(&cv,state,position);
             float track[3];
-            float slot=ov_menu_scroll_slot(1,ov_menu_scroll_rows(position),3);
+            float slot=ov_menu_scroll_slot(0,ov_menu_scroll_rows(position),2);
             ov_menu_track((float[4]){0,0,w,h},slot,track);
             size_t knob=(size_t)(track[1])*w+(unsigned)(track[0]+.75f*track[2]);
-            assert(memcmp(pixels+4*knob,C_WHITE,4)==0); // Sharpness at 75%, on the shifted row
+            assert(memcmp(pixels+4*knob,C_WHITE,4)==0); // Opacity at 75% of its track, on the shifted row
             assert(ov_menu_raster_key(state,position)!=ov_menu_raster_key(state,position-1));
             assert(memcmp(fixed,pixels,(size_t)top*w*4)==0); // partial rows and scrollbar never cover the tabs
             assert(memcmp(fixed+(size_t)bottom*w*4,pixels+(size_t)bottom*w*4,(size_t)(h-bottom)*w*4)==0); // Resume stays fixed
@@ -118,6 +124,8 @@ enum { AMOTION_EVENT_ACTION_DOWN, AMOTION_EVENT_ACTION_UP, AMOTION_EVENT_ACTION_
 #define AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT 8
 typedef struct { int32_t id; float x, y; } dm_front_pointer;   // front_input.h's pointer (jni.h is not on the host include path)
 static _Atomic int g_edit, g_sp_on, g_set_sharp, g_set_opacity = 60;
+static _Atomic int g_set_fg_target = 60;   // menu_set_fg_choice's target (front_android.c: 60 = the 60 FPS choice)
+int dm_menu_lossless_import_available(void) { return 0; }   // (no Lossless.dll import in this harness: the FG import row stays out)
 static int actions, last_action = -1;
 static void dm_overlay_redraw(void) {}
 static void dm_haptics_android_tap(void) {}
@@ -127,7 +135,7 @@ static void menu_do(int item) { actions++; last_action=item; }
 static void menu_close(void) {}
 static void ed_key(uint64_t bit) { (void)bit; }
 static void sp_key(uint64_t bit) { (void)bit; }
-''' + state + csrc.between(front, 'struct dm_front_input {', '};') + '};\n' + csrc.function(front, 'static void menu_sharp(') + csrc.function(front, 'static void menu_opacity(') + next(line for line in front.splitlines(True) if line.startswith('static void menu_tab(int t)')) + csrc.function(front, 'static void menu_touch(') + csrc.function(front, 'static void menu_key(') + r'''
+''' + state + csrc.between(front, 'struct dm_front_input {', '};') + '};\n' + csrc.function(front, 'static void menu_sharp(') + csrc.function(front, 'static void menu_opacity(') + csrc.function(front, 'static void menu_set_fg_choice(') + next(line for line in front.splitlines(True) if line.startswith('static void menu_tab(int t)')) + csrc.function(front, 'static void menu_touch(') + csrc.function(front, 'static void menu_key(') + r'''
 static struct dm_front_input fin;
 static void touch(int action, float x, float y, float W, float H) {
     fin.action = action; fin.action_pointer = 0; fin.pointers = 1;
@@ -140,7 +148,7 @@ int main(void) {
         float W=screens[n][0], H=screens[n][1], p[4], r[4]; ov_menu_rect(W,H,p);
         assert(p[0]>=0 && p[1]>=0 && p[2]<=W && p[3]<=H);
         atomic_store(&g_menu_tab,1); atomic_store(&g_menu_scroll,0); g_menu_ptr=-1; actions=0;
-        assert(ov_menu_body_count(1)==8 && ov_menu_scroll_limit(1)==3);   // Game: Frame rate and GPU turbo joined it (8 rows, 3 to scroll)
+        assert(ov_menu_body_count(1)==7 && ov_menu_scroll_limit(1)==2);   // Game: Show FPS, Mode, frame-rate pin, GPU turbo, Motion, Export, Import (7 rows, 2 to scroll)
         assert(ov_menu_body_count(0)==6 && ov_menu_scroll_limit(0)==1);   // Gamepad: Stick area makes six without the audio action (issue #589)
         for (int offset=0;offset<=1;offset++) for (int slot=0;slot<OVM_VIEW_ROWS;slot++) {
             ov_menu_rowrect(p,slot,r);
@@ -164,25 +172,28 @@ int main(void) {
         assert(ov_menu_scroll_rowrect(p,1,fraction,5,r));
         x=r[0]+r[2]*.2f;y=r[1]+r[3]/2;
         touch(AMOTION_EVENT_ACTION_DOWN,x,y,W,H);touch(AMOTION_EVENT_ACTION_UP,x,y,W,H);
-        assert(last_action==OVM_FPS_TGT && actions==1); // hit test follows a fractionally shifted row
+        assert(last_action==OVM_MOTION && actions==1); // hit test follows a fractionally shifted row (Game tab row 5 is Motion aiming now)
+        menu_tab(2);   // Sharpness lives on the Picture tab now (the Game tab's row 3 is the frame-rate pin); the tab switch resets the scroll
+        assert(atomic_load(&g_menu_scroll)==0);
         float sharp_track[3];
-        ov_menu_track(p,ov_menu_scroll_slot(1,fraction,3),sharp_track);
+        ov_menu_track(p,ov_menu_scroll_slot(2,0,3),sharp_track);
         x=sharp_track[0];y=sharp_track[1];
         touch(AMOTION_EVENT_ACTION_DOWN,x,y,W,H);
         assert(atomic_load(&g_set_sharp)==0);
         touch(AMOTION_EVENT_ACTION_MOVE,x+.74f*sharp_track[2],y+rh,W,H);
         assert(atomic_load(&g_set_sharp)==75);
         touch(AMOTION_EVENT_ACTION_UP,x+.74f*sharp_track[2],y+rh,W,H);
-        assert(atomic_load(&g_menu_scroll)==previous && actions==1);
+        assert(atomic_load(&g_menu_scroll)==0 && actions==1);   // the tab switch reset the scroll; the slider drag did not move it
         atomic_store(&g_menu_hi,3);menu_key(DM_BTN_LEFT);
         assert(atomic_load(&g_set_sharp)==50);
+        menu_tab(1);   // back to the Game tab for the clamp and controller checks below
         atomic_store(&g_menu_scroll,0);actions=0;
         ov_menu_rowrect(p,5,r);x=r[0]+r[2]*.2f;y=r[1]+r[3]/2;
         touch(AMOTION_EVENT_ACTION_DOWN,x,y,W,H);
         touch(AMOTION_EVENT_ACTION_MOVE,x,y-3.3f*rh,W,H);
         touch(AMOTION_EVENT_ACTION_UP,x,y-3.3f*rh,W,H);
-        assert(atomic_load(&g_menu_scroll)==3*OVM_SCROLL_UNITS && actions==0); // clamps at the limit and does not close outside
-        ov_menu_rowrect(p,5,r); x=r[0]+r[2]*.2f; y=r[1]+r[3]/2;   // (scrolled three rows: Import sits in slot 5 now)
+        assert(atomic_load(&g_menu_scroll)==2*OVM_SCROLL_UNITS && actions==0); // clamps at the limit and does not close outside
+        ov_menu_rowrect(p,5,r); x=r[0]+r[2]*.2f; y=r[1]+r[3]/2;   // (scrolled two rows: Import sits in slot 5 now)
         touch(AMOTION_EVENT_ACTION_DOWN,x,y,W,H); touch(AMOTION_EVENT_ACTION_UP,x,y,W,H);
         assert(last_action==OVM_IMPORT && actions==1);
         ov_menu_rowrect(p,4,r); x=r[0]+r[2]*.2f; y=r[1]+r[3]/2;

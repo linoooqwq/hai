@@ -33,10 +33,11 @@ class PortRunner(
         sharedFont: String = "", firmware: String = "", mtReplay: Boolean = false,
         packDir: String? = null,
         lowMem: Boolean = false,
+        buildCore: String = "",
         onEnd: () -> Unit,
     ): Thread {
         val args = portArgs(gameFile, keys, touch, fps60, experimental, aliasHeadroom,
-            sharedFont, firmware, mtReplay, lowMem)
+            sharedFont, firmware, mtReplay, lowMem, buildCore)
         // A file in a netdisk's folder is not there yet in its middle: the port would read it as a broken dump
         GameSource.cloudFolder(gameFile)?.let { onLine(s(R.string.runner_cloud_folder, it)) }
         return start(args, { onEnd() }, if (packDir.isNullOrBlank()) emptyMap() else mapOf("NX2A_PACK_DIR" to packDir))
@@ -59,12 +60,14 @@ class PortRunner(
         fun portArgs(gameFile: String, keys: String, touch: Boolean, fps60: Boolean,
                      experimental: Boolean, aliasHeadroom: Int,
                      sharedFont: String = "", firmware: String = "", mtReplay: Boolean = false,
-                     lowMem: Boolean = false): List<String> {
+                     lowMem: Boolean = false, buildCore: String = ""): List<String> {
             val args = mutableListOf("-m", "porter.phone_cli", "port", gameFile, "-k", keys, "--progress", "json", "--app")
             if (touch) args += "--touch"
             if (fps60) args += "--fps60"
             if (experimental) args += "--experimental"
             if (aliasHeadroom >= 0) args += listOf("--alias-headroom", aliasHeadroom.toString())
+            // 构建核心：用哪份配置编宿主（"" = main，porter 的默认，不用传）
+            if (buildCore.isNotBlank()) args += listOf("--config", buildCore.trim())
             if (sharedFont.isNotBlank()) args += listOf("--shared-font", sharedFont.trim())
             if (firmware.isNotBlank()) args += listOf("--firmware", firmware.trim())
             if (mtReplay) args += "--mt-replay"

@@ -7,6 +7,7 @@ import com.nx.android.core.storage.AppPaths
 import com.nx.android.domain.ApkMeta
 import com.nx.android.domain.ApkMetaStore
 import com.nx.android.domain.ChannelState
+import com.nx.android.domain.ExportChannel
 import com.nx.android.domain.GameApkExport
 import com.nx.android.domain.GameApkExportService
 import com.nx.android.domain.GameRef
@@ -93,7 +94,7 @@ class GameApkExportServiceImpl @Inject constructor(
         onProgress(GameApkExport.Progress(GameApkExport.Stage.INSTALL, 0f))
         try {
             val answer = runCatching {
-                AdbChannels.exec(context, "cmd package install -r -d -S ${apk.length()}",
+                sel().exec(context, "cmd package install -r -d -S ${apk.length()}",
                     apk.inputStream().buffered(),
                     { sent -> onProgress(GameApkExport.Progress(GameApkExport.Stage.INSTALL,
                         (sent.toFloat() / apk.length().toFloat()).coerceIn(0f, 1f))) },
@@ -123,8 +124,26 @@ class GameApkExportServiceImpl @Inject constructor(
         }
     }
 
-    /** The channel's state: ready / wireless debugging off / never paired. */
-    override fun channel(): ChannelState = AdbChannels.state(context)
+    /** The channel's state: ready / wireless debugging off / never paired (or Shizuku's three). */
+    override fun channel(): ChannelState = sel().state(context)
+
+    /** Which channel the exports ride on: the player's pick in prefs, ADB when nothing (or something
+     *  unrecognizable) is stored. */
+    override fun usingChannel(): ExportChannel = ExportChannel.of(prefs.str(PrefsStore.LIB_EXPORT_CHANNEL))
+
+    override fun useChannel(channel: ExportChannel) {
+        prefs.put(PrefsStore.LIB_EXPORT_CHANNEL, channel.id)
+    }
+
+    /**
+     * The one seam the whole export talks through: shell commands with optional stdin. ADB (the app's
+     * own wireless-debugging wire) and Shizuku (the player's server) are the same rights and the same
+     * commands — the pick decides which object runs them, and nothing above this line changes.
+     */
+    private fun sel(): ShellChannel = when (usingChannel()) {
+        ExportChannel.ADB -> AdbChannels
+        ExportChannel.SHIZUKU -> ShizukuChannel
+    }
 
     override fun moveData(game: GameRef, packageName: String,
                  onProgress: (GameApkExport.Progress) -> Unit,
@@ -155,7 +174,20 @@ class GameApkExportServiceImpl @Inject constructor(
             if (m.description.isNotBlank()) manifestJson.put("description", m.description)
         }
         val manifestText = manifestJson.toString(2)
-        val envText = GameApkExport.envForGameDir(env, gameDir)
+        val newEnvText = GameApkExport.envForGameDir(env, gameDir)
+
+        // Read the device's env.txt once, before the tar touches it: the player's own rows (debug
+        // switches like DM_VK_ROTATE_180) survive the export. A first-time export (the game's directory
+        // is empty or the game is not installed yet) gets the pack's env with no merge — oldEnv stays
+        // empty. Read once, before the retry loop below: a failed attempt may have partly overwritten
+        // the device file, so re-reading inside the loop could lose the player's rows.
+        val oldEnv = runCatching {
+            sel().exec(context, "cat '$gameDir/${PortablePack.ENV}' 2>/dev/null", timeoutMs = 10_000)
+        }.getOrNull().orEmpty()
+        val envText = if (oldEnv.isNotBlank())
+            GameApkExport.mergeEnv(newEnvText, oldEnv)
+        else
+            newEnvText
 
         // the tar as it is read: the data crosses without a copy of its own on the way
         val total = dataBytes(game, romfs) + (font?.length() ?: 0L)
@@ -200,7 +232,7 @@ class GameApkExportServiceImpl @Inject constructor(
                 runCatching { pipeOut.close() }
             }
             val answer = runCatching {
-                AdbChannels.exec(context, command, pipeIn, {}, WIRE_IDLE_TIMEOUT_MS)
+                sel().exec(context, command, pipeIn, {}, WIRE_IDLE_TIMEOUT_MS)
             }.onFailure {
                 lastFail = it.message ?: it.javaClass.simpleName
                 Log.i(TAG, "the data's transfer failed (attempt $attempts): $lastFail")
@@ -211,7 +243,7 @@ class GameApkExportServiceImpl @Inject constructor(
             // the verdict is the manifest, not the transfer's own answer — it is the last entry of the
             // stream, so its presence says the tar finished (an earlier attempt may have finished it)
             val dataThere = runCatching {
-                AdbChannels.exec(context,
+                sel().exec(context,
                     "if [ -f '$gameDir/${PortablePack.MANIFEST}' ]; then echo DATA_OK; else echo DATA_MISSING; fi",
                     timeoutMs = 30_000)
             }.getOrNull().orEmpty().contains("DATA_OK")

@@ -2,9 +2,9 @@
 """The game as a standalone APK: the host built for a NativeActivity of its own, and the APK that ties it to its data folder.
 
 The app's mode runs the game itself: the host carries the player's JNI entry (libdmhost.so) and the app drives it. A
-standalone APK has no app: the host is the upstream's APK front (libdmhost.so, dm/android/front_android.c) and the game
-reads its files from its own external directory (/storage/emulated/0/Android/data/<package>/files), which is where the
-data is put before the player installs the APK.
+standalone APK has no app: the host is the APK front (libdmhost.so, dm/android/front_android.c, ported from upstream)
+and the game reads its files from its own external directory (/storage/emulated/0/Android/data/<package>/files), which
+is where the data is put before the player installs the APK.
 
     python3 -m porter export-apk <data folder> --out <apk> --key <key.json> [--driver <library>]
                                          [--vercode-offset N]
@@ -87,7 +87,7 @@ def with_profile(tid: str):
 
 
 def build_host(tid: str, out: Path, jobs: int) -> Path:
-    """The host of this game as a standalone APK: libdmhost.so, the upstream's APK front, built for the phone.
+    """The host of this game as a standalone APK: libdmhost.so, the APK front, built for the phone.
 
     The profile comes from the player's profile layer (the app does not carry the profiles): it is copied into the
     tree's dm/games for the build, the way the other tools find it."""
@@ -101,8 +101,13 @@ def build_host(tid: str, out: Path, jobs: int) -> Path:
     r = subprocess.run(args, capture_output=True, text=True, errors='replace', env=env)
     so = out / 'libdmhost.so'
     if r.returncode or not so.is_file():
-        tail = (r.stderr.strip() or r.stdout.strip()).splitlines()
-        raise BuildError('the host did not build: ' + (tail[-1] if tail else 'no output'))
+        # the dialog shows this message: keep the real error lines, not just the compiler's
+        # summary ("N errors generated"), or the next failure is blind again.
+        lines = (r.stderr.strip() or r.stdout.strip()).splitlines()
+        errs = [l.strip() for l in lines if 'error:' in l][:3]
+        tail = lines[-1] if lines else 'no output'
+        detail = '; '.join(errs) if errs else tail
+        raise BuildError('the host did not build: ' + detail)
     return so
 
 
@@ -169,8 +174,11 @@ def pack_apk(so: Path, out: Path, key: Path, man: dict, data: Path, driver: Path
     if profile_gfx(title_id_of(man)) != 'gl': args += ['--game-mode-performance']   # the NVN pacing policy only
     r = subprocess.run(args, capture_output=True, text=True, errors='replace')
     if r.returncode:
-        tail = (r.stderr.strip() or r.stdout.strip()).splitlines()
-        raise BuildError('the APK did not build: ' + (tail[-1] if tail else 'no output'))
+        lines = (r.stderr.strip() or r.stdout.strip()).splitlines()
+        errs = [l.strip() for l in lines if 'error:' in l][:3]
+        tail = lines[-1] if lines else 'no output'
+        detail = '; '.join(errs) if errs else tail
+        raise BuildError('the APK did not build: ' + detail)
     return out.stat().st_size
 
 

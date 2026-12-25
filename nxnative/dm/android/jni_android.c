@@ -86,6 +86,18 @@ Java_com_nx_android_game_Native_setSurface(JNIEnv *E, jclass c, jobject surface)
     dm_front_window_created(w);
 }
 
+// The external display (a wired one: the tablet's USB-C in DP alt mode, a dock). The app's presentation hands
+// over its Surface: the game is drawn there and the phone becomes the gamepad. A null Surface means the display
+// is gone: the game goes back to the phone's window. The reference passes over owned, as setSurface's does.
+JNIEXPORT void JNICALL
+Java_com_nx_android_game_Native_externalSurface(JNIEnv *E, jclass c, jobject surface) {
+    (void)c;
+    if (!surface) { dm_front_external_window(NULL); return; }
+    ANativeWindow *w = ANativeWindow_fromSurface(E, surface);
+    if (!w) { if ((*E)->ExceptionCheck(E)) (*E)->ExceptionClear(E); dm_front_external_window(NULL); return; }
+    dm_front_external_window(w);
+}
+
 JNIEXPORT jboolean JNICALL
 Java_com_nx_android_game_Native_motion(JNIEnv *E, jclass c, jint source, jint device, jint action, jintArray ids, jfloatArray xs, jfloatArray ys, jfloatArray axis) {
     (void)c;
@@ -147,4 +159,12 @@ JNIEXPORT void JNICALL
 Java_com_nx_android_game_Native_perfGameMode(JNIEnv *E, jclass c, jint mode) {
     (void)E; (void)c;
     dm_perf_game_mode(mode);
+}
+
+// The front end's capabilities: the app asks right after loading the host. A host built with an older front has no such entry (the call raises
+// UnsatisfiedLinkError), and the app then treats the pack as one built before the external display.
+JNIEXPORT jint JNICALL
+Java_com_nx_android_game_Native_frontCaps(JNIEnv *E, jclass c) {
+    (void)E; (void)c;
+    return dm_front_caps();
 }

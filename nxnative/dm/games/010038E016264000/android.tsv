@@ -29,6 +29,7 @@
 # mode, frame work p50 16.5 ms, 0-3 of 300 frames dropped.
 # romfs zstd (2026-11-18): its RomFS is 2.81 GB extracted; packed, 0.99 GB on the device (457 of 5,186 files). Started on the Odin 2 with the packed RomFS on its
 # SD card (with #433), reading the packed files back (hle_fs.c, "fs: packed RomFS files read back"), without a fault.
+# 2026-12-12, Lenovo Legion Y700 TB320FC (Snapdragon 8+ Gen 1, Android 15, Turnip Gen8 V39), update v131072 (1.0.3): 32 s run, launcher draws fixed (draws 1828 at frame 1200, skipped all 0) after the pack_captures porter fix; ~53 fps over the intro movies; LAN entry not yet tested (no [lan] lines — the game had not reached a versus/comm menu).
 status	playable
 vulkan_driver	turnip
 tested	v131072 (1.0.2) AYN Odin 2 (QCS8550, Adreno 740, Android 13, Turnip), 2026-11-14

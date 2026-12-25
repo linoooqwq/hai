@@ -1,0 +1,6 @@
+# Brotato on Android (keys in docs/ARCHITECTURE.md "Game profiles on Android")
+# Godot 3.6.1 (custom build), SDK 20.5.17, NVN; update 1.1.15 (v851968). The port packs Mesa's Turnip driver.
+status	playable
+tested	1.1.15.4 Xiaomi 23117RK66C
+vulkan_driver	turnip
+graphics	nvn

@@ -8,6 +8,22 @@ import org.json.JSONObject
 
 enum class AgentRole { USER, ASSISTANT }
 
+/**
+ * One image the player attached to a turn.
+ *
+ * The base64 is the compressed payload (long edge capped, JPEG), held in memory and in the
+ * rendered message only — it is never written to a file of its own. The engine's session file
+ * keeps its own copy once the turn is sent.
+ */
+data class AgentImageAttachment(
+    val id: String,
+    val fileName: String,
+    val mimeType: String,
+    val base64: String,
+    val width: Int,
+    val height: Int,
+)
+
 data class AgentToolCard(
     val id: String,
     val name: String,
@@ -25,6 +41,8 @@ data class AgentMessage(
     val role: AgentRole,
     val text: String,
     val tools: List<AgentToolCard> = emptyList(),
+    /** The images the player attached to this turn (empty for a text-only turn). */
+    val images: List<AgentImageAttachment> = emptyList(),
     /**
      * 这一轮的思考过程（引擎的 thinking）。
      *
@@ -46,6 +64,11 @@ data class AgentMessage(
      * 那是助手说的话，不是 App 猜的——App 只把它渲染出来。
      */
     val caseStatus: AgentCaseStatus? = null,
+    /**
+     * 这一条是引擎的压缩摘要（旧轮次被收成的一段）：渲染时带上「已压缩」的标记，
+     * 不然它看起来就是一条普通的助手消息，玩家不知道历史在这里被裁过。
+     */
+    val compaction: Boolean = false,
 )
 
 sealed interface AgentEvent {
@@ -79,13 +102,22 @@ sealed interface AgentEvent {
     data class FollowUp(val text: String, val tokens: Long = 0L) : AgentEvent
 }
 
-enum class AgentFailure { NO_KEY, BAD_KEY, NETWORK, MODEL_NO_TOOLS, LOOP_ERROR, BUDGET, BUILD_FAILED, TASK_STOPPED }
+enum class AgentFailure { NO_KEY, BAD_KEY, NETWORK, MODEL_NO_TOOLS, LOOP_ERROR, BUDGET, BUILD_FAILED, TASK_STOPPED, MODEL_NO_IMAGES }
 
 data class AgentModelConfig(
     val providerId: String,
     val baseUrl: String,
     val apiKey: String,
     val modelName: String,
+    /**
+     * The model's context window in tokens, as the player declared it (0 = not declared: the
+     * engine's own catalog answers, and a model the catalog does not know counts as 128K there).
+     *
+     * An endpoint of the player's own serves models the engine's catalog has never heard of —
+     * without this the window is the engine's 128K default no matter what the model really has.
+     * The player who knows the model fills in the real number.
+     */
+    val contextWindow: Long = 0,
 ) {
     /**
      * Whether this model is ready to run.
@@ -100,7 +132,7 @@ data class AgentModelConfig(
 
 interface AgentChat {
     val messages: List<AgentMessage>
-    suspend fun send(userText: String, taskId: String? = null): Flow<AgentEvent>
+    suspend fun send(userText: String, taskId: String? = null, images: List<AgentImageAttachment> = emptyList()): Flow<AgentEvent>
     fun reset()
 
     /**
@@ -126,6 +158,15 @@ interface AgentChat {
      * 引擎那本账上的数（含已被压缩掉的历史）——App 不自己累加，重开一次也不会少算。
      */
     suspend fun usage(): AgentTokenUsage = AgentTokenUsage()
+
+    /**
+     * 立刻压缩主会话的上下文：引擎把旧轮次摘要成一条，占用当场降下来。
+     *
+     * 引擎自己只在占用逼近窗口时才压缩（而且只有子代理那条路玩家看得见它生效）；
+     * 主会话需要一个玩家按得到的开关——长项目卡在窗口上时，在原地继续，而不是
+     * 只能再开一个新会话、把「先读历史」的税再交一遍。
+     */
+    suspend fun compact(): Result<Unit>
 }
 
 /** 一段会话的历史（从引擎读回的形状）：消息、会话文件的路径、标题、上下文占用、用量。 */

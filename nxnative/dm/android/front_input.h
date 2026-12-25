@@ -43,5 +43,29 @@ int  dm_front_quit_pending(void);   // 引导时被要求结束（存档管理�
 void dm_front_window_created(ANativeWindow *w);
 void dm_front_window_destroyed(void);
 
+// 外接屏的窗口（App 的外接屏模式：Presentation 的 SurfaceView 交过来）：游戏的画面走到那块屏上，
+// 手机自己的窗口只剩手柄；NULL = 屏没了，画面放回手机。引用所有权随指针移交：调用方 fromSurface
+// 拿到的那一份就是核心的（两个壳同此约定），核心在换屏/拔屏时 release old；调用方不再放。
+void dm_front_external_window(ANativeWindow *w);
+
+// 引导后的查询：壳支持哪些可选能力（DM_FRONT_CAPS_* 的按位或）。这是 Java 侧的探测口——每个游戏的
+// 运行库是自己的 libdmhost.so，旧运行库没有新符号，Java 用 runCatching 包住（UnsatisfiedLinkError =
+// 这个运行库是在外接屏之前构建的）。
+enum { DM_FRONT_CAPS_EXTERNAL = 4 };   // bit 2: 外接屏（dm_front_external_window）
+int dm_front_caps(void);
+
 // 引导后的查询：宿主菜单的「震动」开关当前是什么（壳用它启动自己的震动后端）。
 int dm_front_rumble_on(void);
+
+// 壳自己的后端，引导成功后由壳启动（NativeActivity 的 onCreate、App 的 JNI 适配层）：震动
+// （haptics_android.c：触屏按键的 tick 与游戏的 rumble，on 是 dm_front_rumble_on()）和 LAN 本地
+// 联机的 Wi-Fi 组播锁（lan_android.c，DM_LAN=1 时才做事）。ctx 是壳的 Activity：局部引用即可，
+// 函数自己转全局引用（后端线程在调用返回后才用它）。
+void dm_haptics_android_start(JavaVM *vm, JNIEnv *env, jobject ctx, int on);
+void dm_lan_android_start(JavaVM *vm, JNIEnv *env, jobject ctx);
+
+// 输入与传感器线程（front_android.c 的 input_thread）：加速度计与陀螺仪（体感、甩动）、显示屏的旋转与
+// 刷新率轮询、外接屏手柄。两个壳都在引导成功后启动它（NativeActivity 的 onCreate、App 的 JNI 适配层）；
+// 幂等。漏了它体感整个不存在——v0.4.1-alpha04 的 App 形态从没启动过它，dumpsys sensorservice 里 App 的
+// uid 零注册，王国之泪按 R 瞄准不动。
+void dm_front_input_start(void);

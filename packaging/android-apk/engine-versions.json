@@ -20,7 +20,7 @@
   "prompts": {
     "version": "nx2a-agent-prompts-v1",
     "paths": ["AGENTS.md", "agent/dot-pi/agent/agents/gamespec.md"],
-    "sha256": "f90e57c2a199e697a4763e91106a41e00916bec41eedb4899501632f501da738"
+    "sha256": "4ea1be1034c2386929bed7de60aa38de58588aa98ed313df80586df7e328cddf"
   },
   "skills": {
     "version": "nx2a-agent-skills-v1",

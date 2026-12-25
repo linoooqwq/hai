@@ -19,9 +19,11 @@ data class AgentModelProfile(
     val modelName: String,
     val apiKey: String,
     val modelIds: List<String> = emptyList(),
+    /** 玩家填的上下文窗口（token）：0 = 没填，跟随引擎目录（不认识的模型在引擎那儿算 128K）。 */
+    val contextWindow: Long = 0,
 ) {
     /** The config the engine works with. */
-    fun toConfig(): AgentModelConfig = AgentModelConfig(providerId, baseUrl, apiKey, modelName)
+    fun toConfig(): AgentModelConfig = AgentModelConfig(providerId, baseUrl, apiKey, modelName, contextWindow)
 }
 
 /**
@@ -47,7 +49,8 @@ object AgentModelFile {
                     .put("baseUrl", p.baseUrl)
                     .put("modelName", p.modelName)
                     .put("apiKeyEnc", encrypt(p.apiKey))
-                    .put("modelIds", JSONArray(p.modelIds)),
+                    .put("modelIds", JSONArray(p.modelIds))
+                    .put("contextWindow", p.contextWindow),
             )
         }
         return JSONObject()
@@ -75,6 +78,8 @@ object AgentModelFile {
                     modelName = p.optString("modelName").trim(),
                     apiKey = decrypt(p.optString("apiKeyEnc")),
                     modelIds = readModelIds(p.optJSONArray("modelIds")),
+                    // 旧文件没有这个键：optLong 得 0，正是「没填」的意思
+                    contextWindow = p.optLong("contextWindow", 0L),
                 ),
             )
         }

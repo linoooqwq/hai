@@ -1,0 +1,16 @@
+# Sally Face on Android (keys in docs/ARCHITECTURE.md "Game profiles on Android")
+# Unity 2021.3 IL2CPP with FMOD on SDK 18, update 1.5.50 (v458752). The profile started as the survey's provisional one
+# (dm/games/profile_guess.py), checked by hand against the survey at bring-up: modules and build IDs match; app_pool is
+# measured, the rest still the survey's values.
+# Bring-up needed two fixes: the Unity 2021.3 Shader/ComputeShader type trees in unityfs.py (the shader split stopped
+# with no tree for the stripped files; with them it finds 819 shaders, 823 of 823 translated), and app_pool 0x40000000 in
+# game.tsv (the guessed 0xCD500000 left Unity's own address regions no room in the alias window and the game faulted
+# 1.9 s in, before the first frame).
+# Tested on the Lenovo Y700 (2026-12-11): 126 s, 4,800 frames, no crash, adaptive 60 fps (frame work p50 16.6 ms,
+# occasional 23-37 ms frames). One [RED] stays: the surface offers no format 0 for the window texture, so the picture
+# is lighter than authored.
+status	playable
+tested	v458752 Lenovo Legion Y700 TB320FC (Snapdragon 8+ Gen 1, Adreno 730, Android 15)
+graphics	nvn
+package	org.nx2a.t0100bbf0122b4000
+orientation	landscape

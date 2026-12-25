@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
@@ -38,6 +39,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
@@ -87,11 +89,17 @@ fun AgentModelDialog(
     var modelName by remember { mutableStateOf(existing?.modelName.orEmpty()) }
     var apiKey by remember { mutableStateOf(existing?.apiKey.orEmpty()) }
     var keyVisible by remember { mutableStateOf(false) }
+    // 玩家填的上下文窗口（token）：空 = 跟随引擎目录（不认识的模型在引擎那儿算 128K）
+    var contextWindow by remember {
+        mutableStateOf(existing?.contextWindow?.takeIf { it > 0 }?.toString().orEmpty())
+    }
     // the provider comes first for a new model; an edited one goes straight to its parameters
     var choosingProvider by remember { mutableStateOf(existing == null) }
 
     // 端点给的模型清单：拉过之后就在这里，也存进配置里
     var modelIds by remember { mutableStateOf(existing?.modelIds.orEmpty()) }
+    // 清单里各模型能不能看图（引擎的 `images` 列；端点直连的清单没有这一列）
+    var modelImages by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
     // 拉清单时用的端点与密钥：改了它们，这份清单就不作数了
     var fetchedFor by remember {
         mutableStateOf(
@@ -130,6 +138,7 @@ fun AgentModelDialog(
                 probing = false
                 result.onSuccess { listing ->
                     modelIds = listing.models.map { it.id }
+                    modelImages = listing.models.associate { it.id to it.images }
                     fetchedFor = "" to key
                     note = Note(
                         ctx.getString(R.string.agent_model_fetched, listing.models.size, listing.millis),
@@ -150,6 +159,8 @@ fun AgentModelDialog(
                 when (outcome) {
                     is AgentModelProbe.Outcome.Ok -> {
                         modelIds = outcome.value.ids
+                        // 端点直连的清单没有 images 列：已知能看图的模型先标出来，剩下的靠测识图补。
+                        modelImages = outcome.value.ids.associateWith { PiModelList.isKnownVisionModel(it) }
                         fetchedFor = url to key
                         note = Note(
                             if (outcome.value.ids.isEmpty()) {
@@ -190,10 +201,39 @@ fun AgentModelDialog(
         }
     }
 
+    /** 问端点要一次最小的带图对话：这个模型能不能真的看图（引擎管的供应商走引擎，这条用不上）。 */
+    fun testVision() {
+        if (probing) return
+        val url = baseUrl.trim()
+        val key = apiKey.trim()
+        val model = modelName.trim()
+        if (url.isEmpty() || key.isEmpty() || model.isEmpty()) {
+            note = Note(ctx.getString(R.string.agent_model_test_needs_all), true)
+            return
+        }
+        probing = true
+        note = null
+        scope.launch {
+            val outcome = withContext(Dispatchers.IO) { AgentModelProbe.testVision(url, key, model) }
+            probing = false
+            // 深测通了就是能看图：把这个模型标上，选模型时就有“支持图片”角标了。
+            if (outcome is AgentModelProbe.Outcome.Ok) {
+                modelImages = modelImages + (model to true)
+            }
+            note = when (outcome) {
+                is AgentModelProbe.Outcome.Ok ->
+                    Note(ctx.getString(R.string.agent_model_test_ok, outcome.millis), false)
+                is AgentModelProbe.Outcome.Failed ->
+                    Note(ctx.getString(whyRes(outcome.why)), true)
+            }
+        }
+    }
+
     // 挑模型的那一栏是另一个对话框：主对话框先让开
     if (picking) {
         AgentModelPickerDialog(
             models = modelIds,
+            images = modelImages,
             onPick = {
                 modelName = it
                 picking = false
@@ -228,6 +268,7 @@ fun AgentModelDialog(
                             providerId = p.id
                             baseUrl = p.baseUrl
                             modelName = p.defaultModel
+                            modelImages = emptyMap()
                             choosingProvider = false
                         }
                     }
@@ -291,6 +332,14 @@ fun AgentModelDialog(
                             ) {
                                 Text(stringResource(R.string.agent_model_test))
                             }
+                            // 带图深测：这个模型能不能真的收一张图（路由可能不透传图片）
+                            OutlinedButton(
+                                onClick = { testVision() },
+                                enabled = !probing && baseUrl.isNotBlank() && apiKey.isNotBlank() &&
+                                    modelName.isNotBlank(),
+                            ) {
+                                Text(stringResource(R.string.agent_model_test_vision))
+                            }
                         }
                     }
                     // 刚才那一下的结果：通了多久，不通为什么（就贴在按钮下面，别让人找）
@@ -343,6 +392,21 @@ fun AgentModelDialog(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                    // 引擎不认识的模型在引擎那儿按 128K 计：玩家知道自己的模型多大窗口就填上
+                    // （自定义端点全靠它——不填的话，1M 的模型也只给 128K 用）
+                    if (!engineManaged) {
+                        OutlinedTextField(
+                            contextWindow,
+                            { contextWindow = it.filter(Char::isDigit).take(9) },
+                            Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            label = { Text(stringResource(R.string.agent_model_context_window)) },
+                            supportingText = {
+                                Text(stringResource(R.string.agent_model_context_window_hint))
+                            },
+                        )
+                    }
                     // 端点或密钥改过了：刚才那份清单说的不是现在这个端点
                     if (stale) {
                         Text(
@@ -393,6 +457,8 @@ fun AgentModelDialog(
                                 modelName = modelName.trim(),
                                 apiKey = apiKey.trim(),
                                 modelIds = modelIds,
+                                // 引擎管的供应商窗口归引擎的目录管：填了也不存（存了也不生效）
+                                contextWindow = if (engineManaged) 0 else contextWindow.toLongOrNull() ?: 0,
                             ),
                         )
                     },

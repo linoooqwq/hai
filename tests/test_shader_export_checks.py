@@ -26,6 +26,8 @@ ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT / 'nxnative/dm/android/tools'
 sys.path.insert(0, str(TOOLS))
 import dmsv
+from spv_builder import Module, instruction
+from spv_module import opcode
 
 
 def reflection(key='0000000000000001', stage='cs'):
@@ -100,9 +102,13 @@ class ExportChecks(unittest.TestCase):
                    spirv_bindings=lambda _: (self.bindings, [1, 1, 1], {1: [0, 0, 0], 3: [0, 0, 0]}),
                    refl_bin=lambda cl,c1,hdr: struct.pack('<5I', 0, 0, *hdr),
                    classify=lambda *args: None,
-                   fork_map=lambda fn, items, J, init=None: [fn(i) for i in items])
+                   fork_map=lambda fn, items, J, init=None: [fn(i) for i in items],
+                   Module=Module, instruction=instruction, opcode=opcode)
         source = TOOLS / 'shader_vk.py'; tree = ast.parse(source.read_text(encoding='utf-8'))
-        nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in ('main', 'remap_handles', 'final_map', '_final_one', '_final_init')]
+        # main() also calls the palette-key pass; its sets and functions join the harness namespace
+        palette = [n for n in tree.body if (isinstance(n, ast.FunctionDef) and 'palette_key' in n.name)
+                   or (isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id.startswith('PALETTE_KEY') for t in n.targets))]
+        nodes = palette + [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in ('main', 'remap_handles', 'final_map', '_final_one', '_final_init')]
         exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), 'exec'), env)
         with mock.patch.dict(os.environ, {'WORK': str(self.root)}), mock.patch.object(subprocess, 'run', side_effect=self.translate), contextlib.redirect_stdout(self.log):
             env['main']()
@@ -232,7 +238,7 @@ void main(){d.smallest=min(d.a.x,d.a.y);d.packed=packHalf2x16(d.a);}
 
     def test_every_progress_line_means_something_to_the_porter(self):   # the porter reads these lines: a line it cannot read is a lost count
         sys.path.insert(0, str(ROOT))
-        from porter.pipeline import shader_progress
+        from porter.phone_port import shader_progress
         self.shader_count = 2; self.jobs = 2
         self.run_export()
         progress = [l for l in self.log.getvalue().splitlines() if l.startswith('progress:')]
@@ -245,7 +251,7 @@ void main(){d.smallest=min(d.a.x,d.a.y);d.packed=packHalf2x16(d.a);}
     @unittest.skipUnless(dmsv.zstd_mod(), 'no zstd in this Python')
     def test_compression_reports_its_progress(self):   # the bundle's SPIR-V is compressed after the translation: that wait is not a silence either
         sys.path.insert(0, str(ROOT))
-        from porter.pipeline import shader_progress
+        from porter.phone_port import shader_progress
         self.shader_count = 2; self.zstd = 3
         self.run_export()
         lines = [l for l in self.log.getvalue().splitlines() if l.startswith('progress: compressing')]

@@ -76,10 +76,11 @@ fun openIssues(context: Context) {
 }
 
 /**
- * 有新版本时的弹框：新版本号、那个 release 自己的更新说明、两个按钮。
+ * 有新版本时的弹框：新版本号、那个 release 自己的更新说明、三个按钮。
  *
  * 弹框是玩家冷启动后看到的第一个东西，所以它得说得清：哪个版本、比自己新在哪、去哪拿。
- * 「稍后」＝这一次启动不再问（下次冷启动还会问）；「去下载」＝浏览器打开 release 页。
+ * 「稍后」＝这一次启动不再问（下次冷启动还会问）；「不再提醒」＝这个版本以后都不问（出了更新的
+ * 版本还会问）；「去下载」＝浏览器打开 release 页。
  */
 @Composable
 fun UpdatePopup(viewModel: UpdateViewModel, modifier: Modifier = Modifier) {
@@ -117,7 +118,11 @@ fun UpdatePopup(viewModel: UpdateViewModel, modifier: Modifier = Modifier) {
             }
         },
         dismissButton = {
-            TextButton(onClick = { viewModel.postpone() }) { Text(stringResource(R.string.update_later)) }
+            // 弹框的 dismissButton 槽位只有一个：两个轻操作并排放在里面，「不再提醒」在「稍后」左边
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { viewModel.dismiss() }) { Text(stringResource(R.string.update_dismiss)) }
+                TextButton(onClick = { viewModel.postpone() }) { Text(stringResource(R.string.update_later)) }
+            }
         },
     )
 }

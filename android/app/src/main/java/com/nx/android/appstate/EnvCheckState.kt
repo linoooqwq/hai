@@ -18,6 +18,7 @@ import com.nx.android.domain.DoctorOutput
 import com.nx.android.domain.EnvCheck
 import com.nx.android.domain.PhantomCheck
 import com.nx.android.domain.ProfilesPackage
+import com.nx.android.domain.ProfilesSource
 import com.nx.android.domain.environment.EnvironmentSetup
 import com.nx.android.domain.environment.GuestProcessLauncher
 import com.nx.android.core.storage.AppPaths
@@ -49,6 +50,11 @@ class EnvCheckState @Inject constructor(
     private val paths: AppPaths,
     @ApplicationContext private val app: Context,
 ) {
+
+    companion object {
+        /** A profile folder's name: the base game's title ID (the porter's ID in profiles_layer.py) */
+        private val PROFILE_ID = Regex("^[0-9A-F]{16}$")
+    }
 
     /** The environment is prepared (the rootfs, the tool and the compiler are there) */
     var envReady by mutableStateOf(false); private set
@@ -118,7 +124,8 @@ class EnvCheckState @Inject constructor(
      * The game profiles the player imported.
      *
      * The app does not carry them (they are half a gigabyte of shader tables): the player imports a package into their own
-     * folder, and the porter finds them there. The count and the package's revision come from the receipt the import wrote.
+     * folder, and the porter finds them there. The count is read from the layer itself (every profile folder it holds),
+     * while the package's revision comes from the receipt the import wrote.
      *
      * The app carries the manifest of the package this build made (its name, its digest), so it can say whether the player
      * imported that one: the digests are compared, not the versions - a package that is not this build's is not wrong, it is
@@ -161,6 +168,24 @@ class EnvCheckState @Inject constructor(
     /** The online update of the package: idle, on its way, or it did not work out */
     var packageUpdate by mutableStateOf<ProfilesPackage.Update>(ProfilesPackage.Update.Idle); private set
 
+    /**
+     * Which release the profiles package is fetched from: the official release, or the fork's own
+     * (which also carries the self-fixed profiles). Remembered, so the choice survives a restart;
+     * an unknown stored value falls back to the official release.
+     */
+    var profilesSource by mutableStateOf(readProfilesSource()); private set
+
+    /** Fetches the package from the given release from now on, and remembers the choice */
+    fun useProfilesSource(source: ProfilesSource) {
+        profilesSource = source
+        prefs.put(PrefsStore.PROFILES_SOURCE, source.name)
+    }
+
+    /** The remembered source, read from the preferences */
+    private fun readProfilesSource(): ProfilesSource =
+        runCatching { ProfilesSource.valueOf(prefs.str(PrefsStore.PROFILES_SOURCE, ProfilesSource.OFFICIAL.name)) }
+            .getOrDefault(ProfilesSource.OFFICIAL)
+
     /** A download is running: the next one does not start */
     @Volatile private var packageDownloading = false
 
@@ -172,6 +197,7 @@ class EnvCheckState @Inject constructor(
 
     /** Reads the facts again */
     fun refresh() {
+        seedEdgeConfig()
         envReady = env.ready
         keysPath = prefs.keys
         keysOk = keysPath.isNotBlank() && File(keysPath).isFile()
@@ -184,10 +210,47 @@ class EnvCheckState @Inject constructor(
     }
 
     /**
-     * The imported profiles, read from the receipt the import wrote.
+     * The edge config the app ships, seeded into files/configs (the build core picker's global entry).
      *
-     * The receipt is the porter's own manifest.json: {revision, commit, count, ids, sha256}. The app reads the file itself - the
-     * layer is in the app's own folder, which the guest sees under the same path.
+     * The edge config is the release's own and cannot be deleted in the app, so the shipped manifest's
+     * digest decides (the rules live in Configs.seedEdge): a device copy with a different digest is
+     * replaced without asking - an app update brings a new edge; the same digest is left alone, one
+     * manifest read per refresh. A broken local manifest counts as absent and is seeded over. Nothing
+     * happens at all when the app carries no edge config (a checkout without the refs builds without it).
+     */
+    private fun seedEdgeConfig() {
+        val root = "configs/edge"
+        val files = mutableListOf<String>()
+        collectAssetFiles(root, "", files)
+        if (files.isEmpty()) return
+        runCatching {
+            com.nx.android.data.Configs.seedEdge(paths.configs, files) { rel ->
+                runCatching { app.assets.open("$root/$rel").use { it.readBytes() } }.getOrNull()
+            }
+        }
+    }
+
+    /** Every file under an assets folder, recursively, as paths relative to it (AssetSeedSource's walk) */
+    private fun collectAssetFiles(folder: String, prefix: String, into: MutableList<String>) {
+        val entries = app.assets.list(folder) ?: return
+        for (entry in entries) {
+            val path = "$folder/$entry"
+            val relative = if (prefix.isEmpty()) entry else "$prefix/$entry"
+            val children = app.assets.list(path)
+            if (children.isNullOrEmpty()) into += relative else collectAssetFiles(path, relative, into)
+        }
+    }
+
+    /**
+     * The imported profiles, counted from the layer itself.
+     *
+     * The layer is the source of truth: every profile folder it holds (a 16-hex title ID with a game.tsv)
+     * is one imported profile. The receipt only records the last import's package, so its count is that
+     * package's size, not the total — after importing a one-game pack, the receipt says 1 while the layer
+     * still holds every profile from every earlier import.
+     *
+     * The receipt is still read for the package's revision and digest: the label and the
+     * not-this-build's-package note describe the last import, not the total.
      */
     fun refreshProfiles() = readProfiles()
 
@@ -198,17 +261,19 @@ class EnvCheckState @Inject constructor(
         profilesDiffer = false
         profilesPorted = 0
         val layer = File(paths.nxHome, "profiles")
+        // the total: every profile folder the layer holds, counted the way the porter counts them
+        val entries = layer.listFiles()
+        profilesCount = entries?.count { it.isDirectory && PROFILE_ID.matches(it.name) && File(it, "game.tsv").isFile } ?: 0
+        // the ported ones: the profiles that carry an android.tsv (the layer mirrors the game's own tree)
+        profilesPorted = entries?.count { it.isDirectory && File(it, "android.tsv").isFile } ?: 0
         val receipt = File(layer, "manifest.json")
         if (!receipt.isFile) return
         val text = runCatching { receipt.readText() }.getOrNull() ?: return
         val json = runCatching { JSONObject(text) }.getOrNull() ?: return
-        profilesCount = json.optInt("count", 0)
         profilesLabel = "r${json.optInt("revision", 0)}"
         // the digests: the player's package against this build's. A different one is not wrong, it is another one.
         val theirs = json.optString("sha256", "")
         profilesDiffer = profilesExpected.isNotEmpty() && theirs.isNotEmpty() && theirs != profilesExpected
-        // the ported ones: the profiles that carry an android.tsv (the layer mirrors the game's own tree)
-        profilesPorted = layer.listFiles()?.count { it.isDirectory && File(it, "android.tsv").isFile } ?: 0
     }
 
     /**
@@ -295,22 +360,34 @@ class EnvCheckState @Inject constructor(
     }
 
     /**
-     * Where the package may be.
+     * Fetches the package again from the other source: the failed download's retry.
+     *
+     * The source is switched and remembered, then the download runs again from the start.
+     * A download that is already running is left alone: the button that calls this is off while one runs.
+     */
+    fun retryProfilesViaOtherSource(onDone: (Boolean) -> Unit) {
+        useProfilesSource(if (profilesSource == ProfilesSource.OFFICIAL) ProfilesSource.FORK else ProfilesSource.OFFICIAL)
+        updateProfiles(onDone)
+    }
+
+    /**
+     * Where the package may be: the release of the source the player chose.
      *
      * This build's release first: it carries the package this build made. Then the newest release: its
      * package is a valid one, but not this build's (its name is not even the one this build knows), so it
      * is taken as it comes.
      */
     private fun packageCandidates(): List<String> {
+        val repo = profilesSource.repoUrl
         val out = mutableListOf<String>()
         val name = profilesExpectedName
         if (name.isNotEmpty()) {
-            out += ProfilesPackage.assetUrl(ProfilesPackage.tag(BuildConfig.VERSION_NAME), name)
+            out += ProfilesPackage.assetUrl(repo, ProfilesPackage.tag(BuildConfig.VERSION_NAME), name)
         }
-        val latest = runCatching { runBlocking { UpdateChecker.latestTag() }.getOrThrow() }.getOrNull()
+        val latest = runCatching { runBlocking { UpdateChecker.latestTag(repo) }.getOrThrow() }.getOrNull()
         if (latest != null) {
-            for (n in runCatching { ProfilesDownloader.packagesOf(latest) }.getOrDefault(emptyList())) {
-                val url = ProfilesPackage.assetUrl(latest, n)
+            for (n in runCatching { ProfilesDownloader.packagesOf(repo, latest) }.getOrDefault(emptyList())) {
+                val url = ProfilesPackage.assetUrl(repo, latest, n)
                 if (!out.contains(url)) out += url
             }
         }

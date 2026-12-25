@@ -9,17 +9,34 @@ package com.nx.android.domain
  *
  * Free of Android, so the tests run on the JVM.
  */
+
+/**
+ * Which release the profiles package is fetched from: the official release, or the fork's own release,
+ * which also carries the self-fixed profiles the official one does not have.
+ */
+enum class ProfilesSource(val repoUrl: String) {
+    OFFICIAL(UpdateVersion.REPO_URL),
+    FORK(UpdateVersion.FORK_REPO_URL),
+}
+
 object ProfilesPackage {
 
     /** The tag of a release: the app's version name with the v in front (the tags carry it, the version does not) */
     fun tag(versionName: String): String = if (versionName.startsWith("v")) versionName else "v$versionName"
 
     /** The url of a package as a release carries it */
+    fun assetUrl(repoUrl: String, releaseTag: String, packageName: String): String =
+        "$repoUrl/releases/download/$releaseTag/$packageName"
+
+    /** The url of a package as the official release carries it */
     fun assetUrl(releaseTag: String, packageName: String): String =
-        "${UpdateVersion.REPO_URL}/releases/download/$releaseTag/$packageName"
+        assetUrl(UpdateVersion.REPO_URL, releaseTag, packageName)
 
     /** The page that lists what a release carries: a plain web page, so no API's rate limit */
-    fun assetsPage(releaseTag: String): String = "${UpdateVersion.REPO_URL}/releases/expanded_assets/$releaseTag"
+    fun assetsPage(repoUrl: String, releaseTag: String): String = "$repoUrl/releases/expanded_assets/$releaseTag"
+
+    /** The page that lists what the official release carries */
+    fun assetsPage(releaseTag: String): String = assetsPage(UpdateVersion.REPO_URL, releaseTag)
 
     /** The names of the packages a release carries (the assets page says them), empty when it carries none */
     fun packageNamesIn(html: String): List<String> =

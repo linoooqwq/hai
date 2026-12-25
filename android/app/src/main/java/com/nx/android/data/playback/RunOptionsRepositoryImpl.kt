@@ -32,9 +32,10 @@ class RunOptionsRepositoryImpl @Inject constructor(
     override suspend fun update(
         pack: File, language: String?, driver: String?,
         replay: EnvSwitchChoice, menuButton: EnvSwitchChoice, movieFast: EnvSwitchChoice,
+        externalDisplay: Boolean,
     ): RunOptionsSnapshot = withContext(io) {
         lock(pack).withLock {
-            PackEnvStore.set(pack, language, driver, replay, menuButton, movieFast)
+            PackEnvStore.set(pack, language, driver, replay, menuButton, movieFast, externalDisplay)
             snapshot(pack)
         }
     }
@@ -57,6 +58,7 @@ class RunOptionsRepositoryImpl @Inject constructor(
             replay = PackEnvStore.mtReplay(pack),
             menuButton = PackEnvStore.menuButton(pack),
             movieFast = PackEnvStore.movieFast(pack),
+            externalDisplay = PackEnvStore.externalDisplay(pack),
         )
     }
 

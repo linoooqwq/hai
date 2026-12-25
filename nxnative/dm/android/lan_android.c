@@ -3,7 +3,6 @@
 // The lock is taken once, through JNI on a thread of its own, and kept while the app runs (the system drops it when the process ends).
 #include "dm.h"
 #include <jni.h>
-#include <android/native_activity.h>
 #include <pthread.h>
 #include <stdlib.h>
 
@@ -33,8 +32,10 @@ out:
     (*g_vm)->DetachCurrentThread(g_vm);
     return NULL;
 }
-void dm_lan_android_start(ANativeActivity *act) {
+void dm_lan_android_start(JavaVM *vm, JNIEnv *env, jobject ctx) {   // the shell's activity (front_input.h): NativeActivity or the app's
     const char *e = getenv("DM_LAN"); if (!e || *e != '1') return;
-    g_vm = act->vm; g_actobj = act->clazz;
+    g_vm = vm;
+    g_actobj = ctx ? (*env)->NewGlobalRef(env, ctx) : NULL;   // the lan thread reaches it after this call returns: keep a global reference
+    if (ctx && !g_actobj && (*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); LOG("[RED] [lan] cannot keep the context: broadcasts from other players may not arrive"); return; }
     pthread_t t; if (!pthread_create(&t, NULL, lan_thread, NULL)) pthread_detach(t);
 }

@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.HelpOutline
 import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SportsEsports
@@ -105,6 +106,7 @@ import com.nx.android.agent.ui.AgentScreen
 import com.nx.android.feature.builds.BuildsRoute
 import com.nx.android.feature.builds.SupportedGamesOverlay
 import com.nx.android.feature.builds.BuildsViewModel
+import com.nx.android.feature.community.CommunityRoute
 import com.nx.android.feature.drivers.DriverRoute
 import com.nx.android.feature.environment.EnvBuildDialog
 import com.nx.android.feature.environment.EnvBuildViewModel
@@ -150,6 +152,7 @@ import java.util.Locale
 enum class Tab(@StringRes val label: Int, val icon: ImageVector) {
     LIBRARY(R.string.app_tab_library, Icons.Filled.SportsEsports),
     BUILDS(R.string.app_tab_builds, Icons.Filled.Inventory2),
+    COMMUNITY(R.string.app_tab_community, Icons.Filled.Public),
 }
 
 /**
@@ -171,8 +174,8 @@ data class AppActions(
     val onRun: (pack: File, name: String) -> Unit,
     // 攻关修好了之后「去跑一下」：按 title ID 把那一局交到游戏页（门照旧走）
     val onRunByTitleId: (String) -> Unit = {},
-    // 闪退之后的「重新构建」：重建运行库再进一次游戏
-    val onRunRebuild: (pack: File, name: String) -> Unit = { _, _ -> },
+    // 闪退之后的「重新构建」：重建运行库再进一次游戏；config 是点名要用的构建核心（"" = 沿用包记录）
+    val onRunRebuild: (pack: File, name: String, config: String) -> Unit = { _, _, _ -> },
     // 桌面快捷方式：管理下拉里的「发送到桌面」（只对已完成的游戏出现）
     val onSendToDesktop: (GameEntry) -> Unit = { },
     val onToast: (String) -> Unit,
@@ -226,6 +229,8 @@ fun AppRoot(
     onCrashHandled: () -> Unit = {},
     /** 导出一局的攻关档案（库页选中的那局） */
     onExportGamespec: ((String) -> Unit)? = null,
+    /** 导出一局用的构建包（详情页选中的那局；config 是包记录的构建包文件夹名） */
+    onExportBuildCore: ((String, String) -> Unit)? = null,
 ) {
     NxTheme {
         // 界面语言：整棵树读同一份资源，玩家在设置里换语言时这里跟着换
@@ -282,6 +287,7 @@ fun AppRoot(
                         crash = crash,
                         onCrashHandled = onCrashHandled,
                         onExportGamespec = onExportGamespec,
+                        onExportBuildCore = onExportBuildCore,
                     )
                 }
             val volumes = remember(ctx, locale.mode) { StorageVolumes.list(ctx, locale) }
@@ -497,6 +503,8 @@ fun MainScreen(
     onCrashHandled: () -> Unit = {},
     /** 导出一局的攻关档案（库页选中的那局） */
     onExportGamespec: ((String) -> Unit)? = null,
+    /** 导出一局用的构建包（详情页选中的那局） */
+    onExportBuildCore: ((String, String) -> Unit)? = null,
 ) {
     var tab by rememberSaveable { mutableIntStateOf(startTab) }
     // 设置是一整页，盖住顶栏与下面的页面：从顶栏的设置图标进来，关掉才回到底下的页面
@@ -536,8 +544,8 @@ fun MainScreen(
     // 肩键切页签：页签的状态在这一层，所以切页也在这里做（浮层开着时不切）。
     OnNavKey(enabled = navHost == NavHost.LIBRARY) { key ->
         when (key) {
-            NavKey.TabLeft -> tab = Tab.LIBRARY.ordinal
-            NavKey.TabRight -> tab = Tab.BUILDS.ordinal
+            NavKey.TabLeft -> tab = (tab + Tab.entries.size - 1) % Tab.entries.size
+            NavKey.TabRight -> tab = (tab + 1) % Tab.entries.size
             else -> {}
         }
     }
@@ -620,6 +628,13 @@ fun MainScreen(
                         onOpenAgent = { agentPanelOpen = true },
                         onOpenSettings = { settingsOpen = true },
                         agentVisible = agentReady,
+                        // 构建包的管理：去设置页的构建包分区
+                        onManageBuildCores = { settingsSection = SettingsSection.BUILD_CORES; settingsOpen = true },
+                    )
+
+                    Tab.COMMUNITY -> CommunityRoute(
+                        onGoBuilds = { tab = Tab.BUILDS.ordinal },
+                        onImportProfiles = actions.onImportProfiles,
                     )
                 }
             }
@@ -648,7 +663,8 @@ fun MainScreen(
                     onOpenAgent = { agentPanelOpen = true },
                     agentVisible = agentReady,
                     onClose = { lib.selected = null },
-                    navActive = navHost == NavHost.PANEL
+                    navActive = navHost == NavHost.PANEL,
+                    onExportBuildCore = onExportBuildCore,
                 )
             }
         }
@@ -679,6 +695,8 @@ fun MainScreen(
                 onRequest, onDrivers,
                 section = settingsSection, onSelectSection = { settingsSection = it },
                         onClose = { settingsOpen = false },
+                // 构建核心页的「浏览全部」：关掉设置进社区页
+                onOpenCommunity = { settingsOpen = false; tab = Tab.COMMUNITY.ordinal },
                 navActive = navHost == NavHost.SETTINGS
             )
         }
@@ -732,6 +750,7 @@ fun MainScreen(
             val state = when (Tab.entries[tab]) {
                 Tab.LIBRARY -> PageState("library", hero?.titleId.orEmpty(), hero?.label.orEmpty(), facts)
                 Tab.BUILDS -> PageState("builds", buildGame?.titleId.orEmpty(), buildGame?.name.orEmpty(), facts)
+                Tab.COMMUNITY -> PageState("community", "", "", facts)
             }
             pageState.setMain(state)
         }
@@ -808,7 +827,7 @@ fun MainScreen(
                 onRebuild = {
                     val p = pack ?: return@CrashDialog
                     onCrashHandled()
-                    actions.onRunRebuild(p.pack, report.name)
+                    actions.onRunRebuild(p.pack, report.name, "")
                 },
                 onPortAgain = {
                     onCrashHandled()

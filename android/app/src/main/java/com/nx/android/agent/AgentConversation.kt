@@ -46,9 +46,9 @@ class AgentConversation {
         followUpId = null
     }
 
-    /** The player's words land at once. */
-    fun say(text: String) {
-        messages = messages + AgentMessage(nextId++, AgentRole.USER, text)
+    /** The player's words land at once, with the images they attached to this turn. */
+    fun say(text: String, images: List<AgentImageAttachment> = emptyList()) {
+        messages = messages + AgentMessage(nextId++, AgentRole.USER, text, images = images)
     }
 
     /** The turn starts: the answer is the message the events write into. */

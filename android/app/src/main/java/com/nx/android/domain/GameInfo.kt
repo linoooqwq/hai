@@ -88,7 +88,7 @@ sealed interface GameRead {
 /** Reads what a game file holds. The app's own reading of it is the porter's. */
 interface GameInspector {
     /** What the file holds and whether it can be ported, or why that could not be read. */
-    suspend fun inspect(gameFile: String, keys: String): GameRead
+    suspend fun inspect(gameFile: String, keys: String, config: String = ""): GameRead
 }
 
 /**

@@ -8,6 +8,7 @@
 //   leaving and coming back pauses as on iOS.
 #include "dm.h"
 #include "front.h"
+#include "lossless_dll.h"
 #include "dm_input.h"
 #include "front_input.h"   // the plain-data input surface: the core below, the shells feed it
 #include "locale_android.h"   // select_game_language: the game's language from the device's locale
@@ -42,6 +43,14 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/system_properties.h>
+#include <sys/utsname.h>
+#if __has_include("dm_build_info.h")
+#include "dm_build_info.h"   // build.py: the nx2android version and commit (log_build_line)
+#else
+#define DM_BUILD_VERSION "unknown"
+#define DM_BUILD_DESCRIBE "unknown"
+#define DM_BUILD_FROM "none"
+#endif
 #include <unistd.h>
 
 void front_run(void (*guest)(void)) { guest(); }
@@ -63,7 +72,25 @@ static struct {
 static jmethodID g_audio_menu_method;
 static jmethodID g_exit_method;   // the App shell's exitGame (GameActivity.endProcess: finish + the process goes); absent in the standalone shell
 static ANativeActivity *g_na_act;   // the standalone shell's NativeActivity (ANativeActivity_onCreate): menu_exit's finish() fallback
+static jmethodID g_lossless_import_method;
+void dm_overlay_redraw(void);
+__attribute__((weak)) int vk_lsfg_validate_dll(const void *data, size_t size);
 int dm_menu_audio_available(void) { return g_audio_menu_method != NULL; }
+int dm_menu_lossless_import_available(void) { return g_lossless_import_method != NULL; }
+JNIEXPORT jboolean JNICALL Java_org_nx2a_GameFiles_validLossless(JNIEnv *e, jclass cls, jbyteArray bytes) {
+    (void)cls;
+    if (!bytes || !vk_lsfg_validate_dll) return JNI_FALSE;
+    jsize n = (*e)->GetArrayLength(e, bytes);
+    if (n <= 0 || (size_t)n > LSFG_DLL_MAX_SIZE) return JNI_FALSE;
+    jbyte *data = (*e)->GetByteArrayElements(e, bytes, NULL);
+    if (!data) return JNI_FALSE;
+    int ok = vk_lsfg_validate_dll(data, (size_t)n);
+    (*e)->ReleaseByteArrayElements(e, bytes, data, JNI_ABORT);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+JNIEXPORT void JNICALL Java_org_nx2a_GameFiles_losslessImported(JNIEnv *e, jclass cls) {
+    (void)e; (void)cls; dm_overlay_redraw();
+}
 AAssetManager *dm_front_assets(void) { return g_host.assets; }   // the APK's assets (overlay_theme.c: the gamepad's theme)
 static pthread_mutex_t g_win_mu = PTHREAD_MUTEX_INITIALIZER;
 static ANativeWindow *g_win, *g_external_win;
@@ -79,23 +106,37 @@ static void on_window_created(ANativeActivity *a, ANativeWindow *w) { (void)a; p
 static void on_window_destroyed(ANativeActivity *a, ANativeWindow *w) { (void)a; (void)w; pthread_mutex_lock(&g_win_mu); g_win = NULL; pthread_mutex_unlock(&g_win_mu); vk_window_lost(); }
 JNIEXPORT void JNICALL Java_org_nx2a_ExternalActivity_externalSurface(JNIEnv *env, jclass cls, jobject surface) {
     (void)cls;
-    ANativeWindow *next = surface ? ANativeWindow_fromSurface(env, surface) : NULL;
+    ANativeWindow *w = surface ? ANativeWindow_fromSurface(env, surface) : NULL;
+    if (!w && (*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);   // fromSurface failed: leave no pending exception behind
+    dm_front_external_window(w);
+}
+
+// The external display's window (front_input.h): both shells arrive here (the upstream ExternalActivity JNI
+// and the app's adapter). Ownership moves with the pointer: the fromSurface reference the caller holds is
+// the core's, and the core releases old when the window is replaced or lost.
+void dm_front_external_window(ANativeWindow *next) {
     pthread_mutex_lock(&g_win_mu); ANativeWindow *old = g_external_win; g_external_win = next; atomic_fetch_add(&g_external_epoch, 1); atomic_store(&g_external_active, next != NULL); pthread_mutex_unlock(&g_win_mu);
     vk_window_lost();
     if (old) ANativeWindow_release(old);
     if (!next) { atomic_store(&g_ext_buttons, 0); atomic_store(&g_ext_presses, 0); atomic_store(&g_ext_menu, 0); dm_input_set(0, 0, 0, 0, 0); }
 }
 
+int dm_front_caps(void) { return DM_FRONT_CAPS_EXTERNAL; }
+
 void dm_focus_set(int st); void dm_audio_suspend(int on); void guest_clock_freeze_for(int reason, int on); void dm_gfx_suspend(int on);
 // ---- settings (the pause menu's), kept in the files folder as KEY=VALUE lines ----
 static char g_root[512];
 const char *dm_front_root(void) { return g_root; }   // overlay_theme.c: the pack carries the theme as plain files (the app's play shape; an APK of its own answers from its assets when the folder lacks them)
 static _Atomic int g_set_overlay = 1, g_set_rumble = 1, g_set_fps;   // the gamepad shown; rumble and tap vibration; the frame rate counter (top left)
+static _Atomic int g_set_framegen, g_set_fg_target = 60;
 static _Atomic int g_set_opacity = 60;   // the gamepad's opacity, percent (OV_OPACITY_MIN..MAX: the menu's Opacity slider)
 static _Atomic int g_set_sr;   // Super resolution: the game's picture upscaled into a larger window by the present pass (gfx_vk_present.c sr_ready)
+static _Atomic int g_set_stretch;   // Fill screen: the present stretches the picture over the whole window, aspect ignored (gfx_vk_present.c); the menu row persists stretch= in the pack's settings.txt once pressed (it then shadows env.txt's DM_VK_STRETCH, as sr= does)
 static _Atomic int g_set_sharp;   // its Sharpness, percent by 25 (the menu's slider, settings.txt sharpness=)
 static _Atomic int g_set_fps_tgt;   // the game's frame-rate limit from the menu: 0 the game's own, 60 or 30 (DM_FPS_TARGET, applied over env.txt's once chosen; settings.txt fps_target=)
+static _Atomic int g_set_fps_pin;   // the frame-rate pin from the menu: 0 follows the governor, 60, 40 or 30 pins it (DM_FPS_PIN, live; settings.txt fps_pin=)
 static _Atomic int g_set_gpu_turbo;   // the GPU's turbo clock from the menu (DM_GPU_TURBO=1; settings.txt gpu_turbo=)
+static _Atomic int g_motion_on = 1;   // the pause menu's Motion aiming row (motion_set): the gyroscope feeds player 1's six-axis sensor; shake_start reads DM_MOTION once, settings.txt's motion= shadows it from the first press
 static _Atomic int g_set_grid;   // the layout editor's Snap to grid
 static _Atomic int g_set_zone;   // the sticks' touch area: 0 their circles, 1 half the screen each (overlay_layout.h dm_overlay_stick_zone)
 // the menu button in play (issue #397): env.txt's DM_MENU_BUTTON=0 (porter port --no-menu-button) leaves it out, as a control the player hid (dm_overlay_hidden):
@@ -139,15 +180,22 @@ int dm_fps_opts(void) { return atomic_load(&g_fps_opts); }   // gfx_vk_present.c
 static void settings_load(void) {
     char p[600]; snprintf(p, sizeof p, "%s/settings.txt", g_root); FILE *f = fopen(p, "r"); char line[128]; int seen_overlay = 0;
     { const char *e = getenv("DM_FPS_TARGET"); int v = e ? atoi(e) : 0; atomic_store(&g_set_fps_tgt, v == 60 || v == 30 ? v : 0); }   // the row shows what is in effect (env.txt's, until the player chooses)
+    { const char *e = getenv("DM_FPS_PIN"); int v = e ? atoi(e) : 0; atomic_store(&g_set_fps_pin, v == 60 || v == 40 || v == 30 ? v : 0); }   // the row shows what is in effect (env.txt's, until the player chooses)
+    { const char *e = getenv("DM_VK_STRETCH"); atomic_store(&g_set_stretch, e && strcmp(e, "0") != 0); }   // the row shows what is in effect (env.txt's, until the player chooses)
     { const char *e = getenv("DM_GPU_TURBO"); atomic_store(&g_set_gpu_turbo, e && strcmp(e, "0") != 0); }
     while (f && fgets(line, sizeof line, f)) { int v; if (sscanf(line, "overlay=%d", &v) == 1) { atomic_store(&g_set_overlay, v != 0); seen_overlay = 1; } else if (sscanf(line, "rumble=%d", &v) == 1) atomic_store(&g_set_rumble, v != 0);
         else if (sscanf(line, "fps=%d", &v) == 1) atomic_store(&g_set_fps, v != 0);
         else if (fps_opt_parse(line)) {}
+        else if (sscanf(line, "framegen=%d", &v) == 1) atomic_store(&g_set_framegen, v != 0);
+        else if (sscanf(line, "framegen_target=%d", &v) == 1) atomic_store(&g_set_fg_target, v == 0 || v == 90 ? 0 : 60);   // legacy 90 FPS target migrates to No limit
         else if (sscanf(line, "sr=%d", &v) == 1) atomic_store(&g_set_sr, v != 0);
+        else if (sscanf(line, "stretch=%d", &v) == 1) atomic_store(&g_set_stretch, v != 0);
         else if (sscanf(line, "sharpness=%d", &v) == 1) atomic_store(&g_set_sharp, v < 0 ? 0 : v > 100 ? 100 : v / 25 * 25);
         else if (sscanf(line, "docked=%d", &v) == 1) setenv("DM_OPMODE", v ? "1" : "0", 1);   // over env.txt's: the host reads it once, at its first query
         else if (sscanf(line, "fps_target=%d", &v) == 1) { atomic_store(&g_set_fps_tgt, v == 60 || v == 30 ? v : 0); if (v) setenv("DM_FPS_TARGET", v == 60 ? "60" : "30", 1); else unsetenv("DM_FPS_TARGET"); }   // over env.txt's, as docked
+        else if (sscanf(line, "fps_pin=%d", &v) == 1) { int n = v == 60 || v == 40 || v == 30 ? v : 0; atomic_store(&g_set_fps_pin, n); if (n) setenv("DM_FPS_PIN", n == 60 ? "60" : n == 40 ? "40" : "30", 1); else unsetenv("DM_FPS_PIN"); }   // over env.txt's, as fps_target
         else if (sscanf(line, "gpu_turbo=%d", &v) == 1) { atomic_store(&g_set_gpu_turbo, v != 0); if (v) setenv("DM_GPU_TURBO", "1", 1); else unsetenv("DM_GPU_TURBO"); }   // over env.txt's
+        else if (sscanf(line, "motion=%d", &v) == 1) { atomic_store(&g_motion_on, v != 0); setenv("DM_MOTION", v ? "1" : "0", 1); }   // over env.txt's and the app's per-game setting (shake_start reads it at the input thread's start)
         else if (sscanf(line, "opacity=%d", &v) == 1) atomic_store(&g_set_opacity, v < OV_OPACITY_MIN ? OV_OPACITY_MIN : v > OV_OPACITY_MAX ? OV_OPACITY_MAX : v);
         else if (sscanf(line, "grid=%d", &v) == 1) atomic_store(&g_set_grid, v != 0);
         else if (sscanf(line, "stick_zone=%d", &v) == 1) atomic_store(&g_set_zone, v != 0);
@@ -171,24 +219,30 @@ static void settings_load(void) {
 static void settings_save(void) {
     char p[600], tmp[610]; snprintf(p, sizeof p, "%s/settings.txt", g_root); snprintf(tmp, sizeof tmp, "%s.new", p);
     FILE *f = fopen(tmp, "w"); if (!f) { LOG("[RED] cannot write %s", tmp); return; }
-    fprintf(f, "overlay=%d\nrumble=%d\ndocked=%d\nfps=%d\nsr=%d\nsharpness=%d\nopacity=%d\ngrid=%d\nstick_zone=%d\nfps_target=%d\ngpu_turbo=%d\n", atomic_load(&g_set_overlay), atomic_load(&g_set_rumble), dm_opmode() != 0,
-            atomic_load(&g_set_fps), atomic_load(&g_set_sr), atomic_load(&g_set_sharp), atomic_load(&g_set_opacity), atomic_load(&g_set_grid), atomic_load(&g_set_zone),
-            atomic_load(&g_set_fps_tgt), atomic_load(&g_set_gpu_turbo));
+    fprintf(f, "overlay=%d\nrumble=%d\ndocked=%d\nfps=%d\nsr=%d\nstretch=%d\nsharpness=%d\nopacity=%d\ngrid=%d\nstick_zone=%d\nfps_target=%d\nfps_pin=%d\ngpu_turbo=%d\nmotion=%d\n", atomic_load(&g_set_overlay), atomic_load(&g_set_rumble), dm_opmode() != 0,
+            atomic_load(&g_set_fps), atomic_load(&g_set_sr), atomic_load(&g_set_stretch), atomic_load(&g_set_sharp), atomic_load(&g_set_opacity), atomic_load(&g_set_grid), atomic_load(&g_set_zone),
+            atomic_load(&g_set_fps_tgt), atomic_load(&g_set_fps_pin), atomic_load(&g_set_gpu_turbo), atomic_load(&g_motion_on));
     fps_opt_write(f);
     if (atomic_load(&g_set_labels) >= 0) fprintf(f, "labels=%d\n", atomic_load(&g_set_labels));   // (only once the player chose: until then env.txt decides)
+    fprintf(f, "framegen=%d\nframegen_target=%d\n", atomic_load(&g_set_framegen), atomic_load(&g_set_fg_target));
     for (int l = 0; l < 2; l++) for (int i = 0; i < OV_N; i++) {
         _Atomic int *c = g_cust[0][l][i]; int x = atomic_load(&c[0]), y = atomic_load(&c[1]), z = atomic_load(&c[2]), hid = atomic_load(&c[3]);
         if ((x && y) || z || hid) fprintf(f, "ui=%s,%s,%d,%d,%d,%d\n", LAYOUT_NAMES[l], OV_LAYOUTS[0][i].name, x && y ? x - 1 : -1, x && y ? y - 1 : -1, z ? z : 1000, hid);
     }
     fclose(f); rename(tmp, p);
 }
-void dm_lan_android_start(ANativeActivity *act);   // lan_android.c: the Wi-Fi multicast lock for local play over the LAN (DM_LAN=1)
-void dm_haptics_android_start(ANativeActivity *act, int on); void dm_haptics_android_tap(void); void dm_haptics_android_device(int id); void dm_haptics_android_set(int on);
+void dm_haptics_android_tap(void); void dm_haptics_android_device(int id); void dm_haptics_android_set(int on);   // the backends' starts are in front_input.h (the shell calls them)
 void dm_haptics_suspend(unsigned reason, int suspended);
 __attribute__((weak)) void dm_overlay_redraw(void) {}   // the backend presents the last frame again (the pause menu changed while the game is held)
 
 // ---- holding the game: in the background and while the pause menu is open. Its clock reads wait (reason 1) and its audio goes to the silent sink ----
 static _Atomic int g_running, g_bg, g_menu;
+__attribute__((weak)) int vk_lsfg_available(void) { return 0; }   // the null renderer has no LSFG
+int dm_framegen_enabled(void) {
+    return atomic_load(&g_set_framegen) && vk_lsfg_available();
+}
+int dm_framegen_target(void) { return atomic_load(&g_set_fg_target); }
+int dm_game_held(void) { return atomic_load(&g_bg) || atomic_load(&g_menu); }
 static pthread_mutex_t g_hold_mu = PTHREAD_MUTEX_INITIALIZER; static int g_held;
 static _Atomic int g_ime_on;
 static _Atomic int g_tx_on;   // text entry open (front_text_input): the game is held as by the menu
@@ -199,6 +253,7 @@ static void hold_sync(void) {
     pthread_mutex_unlock(&g_hold_mu);
 }
 static void shake_sensor(int on);   // the accelerometer, off in the background (input, below)
+static void motion_set(int on);     // the pause menu's Motion aiming row: the gyroscope on or off, live (input, below)
 static void go_background(void) { if (!atomic_load(&g_running) || atomic_exchange(&g_bg, 1)) return; dm_focus_set(2); dm_focus_set(3);   // through OutOfFocus, as a game sees HOME and then the suspension (front_mac.m does the same)
     hold_sync(); dm_gfx_suspend(1); shake_sensor(0); }
 static void go_foreground(void) { if (!atomic_load(&g_running) || !atomic_exchange(&g_bg, 0)) return; dm_gfx_suspend(0); hold_sync(); dm_focus_set(2); shake_sensor(1); }
@@ -262,7 +317,7 @@ static void on_resume(ANativeActivity *a) { if (g_quit) { act_finish(a); return;
 static void on_destroy(ANativeActivity *a) { (void)a; dm_perf_gpu_release(); _exit(0); }   // one game per process
 
 // ---- input ----
-static AInputQueue *g_queue; static ALooper *g_ilooper;
+static AInputQueue *g_queue; static _Atomic(ALooper *) g_ilooper;
 // Java's dialog has its own input channel; hand its events to the normal input thread.
 typedef struct ext_touch { const AInputEvent *event; struct ext_touch *next; unsigned epoch; } ext_touch;
 static pthread_mutex_t g_ext_touch_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -672,22 +727,28 @@ static _Atomic int g_menu_scroll;
 int dm_menu_scroll_position(void) { return atomic_load(&g_menu_scroll); }
 static _Atomic int g_menu_exit_armed;   // Exit game asked once (the bottom row's left half): the draw shows "Exit game?" and the next press on it ends the game
 int dm_menu_exit_armed(void) { return atomic_load(&g_menu_exit_armed); }
-static int g_menu_ptr = -1, g_menu_row = -2;
+static int g_menu_ptr = -1, g_menu_row = -2, g_menu_choice = -1;
 static float g_menu_down_y; static int g_menu_down_scroll, g_menu_scrolled, g_menu_can_scroll;
 static _Atomic int g_tx_ver;   // the text entry's edit count: the panel is drawn again when it changes
 static _Atomic int g_ed_st;    // the layout editor's state for dm_menu_state (overlay_layout.h OVE_ST)
 static _Atomic int g_sp_on, g_sp_hi = -1, g_sp_ver;   // the save picker (below): open, its highlighted row, its edit count
-static _Atomic int g_sv_st, g_sv_n;                   // Export save: its outcome (overlay_layout.h OVX_*), the exports made
+static _Atomic int g_sv_st;                           // Export save: its outcome (overlay_layout.h OVX_*); the export count no longer feeds dm_menu_state (bit 24 is the tab's third bit), the change toggle redraws the row
 int dm_menu_state(void) {
     if (atomic_load(&g_tx_on)) return OVT_ST | (atomic_load(&g_tx_ver) & 0xffff);   // the text entry's panel (gfx_vk_present.c ov_text_panel)
     if (!atomic_load(&g_menu)) return -1;
     if (atomic_load(&g_edit)) return OVE_ST | atomic_load(&g_ed_st);
     if (atomic_load(&g_sp_on)) return OVS_ST | (atomic_load(&g_sp_hi) + 1) << 4 | (atomic_load(&g_sp_ver) & 255) << 20;
+    int lossless = vk_lsfg_available();
     return atomic_load(&g_set_overlay) | atomic_load(&g_set_rumble) << 1 | (dm_opmode() != 0) << 2 | atomic_load(&g_set_fps) << 3 | (atomic_load(&g_menu_hi) + 1) << 4 |
-           (atomic_load(&g_menu_tab) & 1) << 8 | (atomic_load(&g_menu_tab) >> 1 & 1) << 19 | (atomic_load(&g_fps_ver) & 3) << 29 |
+           (atomic_load(&g_menu_tab) & 1) << 8 | (atomic_load(&g_menu_tab) >> 1 & 1) << 19 |
            (atomic_load(&g_set_opacity) - OV_OPACITY_MIN) / 5 << 9 | (atomic_load(&g_set_sharp) / 25) << 13 |
-           (atomic_load(&g_sv_st) & 7) << 20 | (atomic_load(&g_sv_n) & 7) << 24 | pad_labels() << 28 | atomic_load(&g_set_sr) << 23 |
-           atomic_load(&g_menu_exit_armed) << 27;   // (sv_n narrowed to 3 bits for the Exit game's armed bit: the panel's cache key must change when it arms, or "Exit game?" is not drawn)
+           (atomic_load(&g_sv_st) & 7) << 20 | ((atomic_load(&g_menu_tab) >> 2 & 1) << OVM_TAB_BIT2) | pad_labels() << 28 | atomic_load(&g_set_sr) << 23 |
+           (lossless && atomic_load(&g_set_framegen)) << OVM_FRAMEGEN_BIT | lossless << OVM_FG_AVAILABLE_BIT |
+           (dm_framegen_target() == 0) << OVM_FG_UNCAPPED_BIT |
+           atomic_load(&g_menu_exit_armed) << 29 | (atomic_load(&g_fps_ver) & 1) << 30;
+           // The change counter is one toggle bit: two changes inside one raster interval (~33 ms) cancel out and the panel
+           // shows the older value until the next change — accepted, a human press pair is slower than that. The Exit game's
+           // armed state needs a bit of its own in dm_menu_state, or the panel's cache key does not change and "Exit game?" is not drawn.
 }
 int dm_ui_zh(void) {
     const char *e = getenv("DM_UI_LANG");
@@ -703,9 +764,14 @@ int dm_ui_zh(void) {
     atomic_store(&sys, cur);
     return cur;
 }
+JNIEXPORT jboolean JNICALL Java_org_nx2a_GameFiles_isChinese(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    return dm_ui_zh() ? JNI_TRUE : JNI_FALSE;
+}
 // gfx_vk_present.c draws the counter: not while the menu holds the game, except under the pause menu's Counter and Style tabs, where it shows what they change
-int dm_overlay_fps(void) { return atomic_load(&g_menu) ? atomic_load(&g_menu_tab) >= 2 && !atomic_load(&g_edit) && !atomic_load(&g_sp_on) && !atomic_load(&g_tx_on) : atomic_load(&g_set_fps); }
+int dm_overlay_fps(void) { return atomic_load(&g_menu) ? atomic_load(&g_menu_tab) >= 3 && !atomic_load(&g_edit) && !atomic_load(&g_sp_on) && !atomic_load(&g_tx_on) : atomic_load(&g_set_fps); }
 int dm_overlay_sr(void) { return atomic_load(&g_set_sr); }   // gfx_vk_present.c: the present pass upscales with SGSR 1.0 when the picture grows
+int dm_overlay_stretch(void) { return atomic_load(&g_set_stretch); }   // gfx_vk_present.c: the present fills the whole window, aspect ignored
 int dm_overlay_sharp(void) { return atomic_load(&g_set_sharp); }   // its Sharpness, percent
 static void menu_open(int hi) {
     if (!atomic_load(&g_running) || atomic_exchange(&g_menu, 1)) return;
@@ -743,6 +809,15 @@ static void menu_opacity(int v) {   // the slider: a new value is drawn at once 
     if (atomic_exchange(&g_set_opacity, v) != v) { dm_haptics_android_tap(); dm_overlay_redraw(); }
 }
 static void menu_tab(int t) { t = (t % OVM_TABS + OVM_TABS) % OVM_TABS; if (atomic_exchange(&g_menu_tab, t) != t) { atomic_store(&g_menu_scroll, 0); dm_haptics_android_tap(); } dm_overlay_redraw(); }
+static void menu_set_fg_choice(int choice) {
+    if (choice < 0) return;
+    int target = choice ? 0 : 60;
+    if (atomic_exchange(&g_set_fg_target, target) != target) {
+        settings_save();
+        dm_haptics_android_tap();
+    }
+    dm_overlay_redraw();
+}
 static void ed_open(void); static void sp_open(void); static void save_export(void);
 static void menu_audio(void) {
     if (!g_host.vm || !g_host.activity || !g_audio_menu_method) return;
@@ -781,13 +856,31 @@ static void menu_exit(void) {
     if (attached) (*g_host.vm)->DetachCurrentThread(g_host.vm);
     LOG("[menu] exit game: the activity finishes");   // only the ways through are logged: every failure above ended the process with a [RED] line
 }
+static void menu_lossless_import(void) {
+    if (!g_host.vm || !g_host.activity || !g_lossless_import_method) return;
+    JNIEnv *e = NULL; int attached = 0;
+    if ((*g_host.vm)->GetEnv(g_host.vm, (void **)&e, JNI_VERSION_1_6) != JNI_OK) {
+        if ((*g_host.vm)->AttachCurrentThread(g_host.vm, &e, NULL) != JNI_OK) return;
+        attached = 1;
+    }
+    (*e)->CallVoidMethod(e, g_host.activity, g_lossless_import_method);
+    if ((*e)->ExceptionCheck(e)) { (*e)->ExceptionClear(e); LOG("[menu] Lossless.dll import is unavailable"); }
+    if (attached) (*g_host.vm)->DetachCurrentThread(g_host.vm);
+}
 static void menu_do(int item) {
     if (item != OVM_EXIT) atomic_store(&g_menu_exit_armed, 0);   // any other row's press takes an armed Exit game back to plain
     if (item == OVM_OVERLAY) { atomic_store(&g_set_overlay, !atomic_load(&g_set_overlay)); atomic_store(&g_overlay, 1); settings_save(); }
     else if (item == OVM_RUMBLE) { int on = !atomic_load(&g_set_rumble); atomic_store(&g_set_rumble, on); dm_haptics_android_set(on); settings_save(); }
     else if (item == OVM_FPS) { atomic_store(&g_set_fps, !atomic_load(&g_set_fps)); settings_save(); }
     else if (fps_opt_press(item)) settings_save();   // the counter's rows, corner, colour, outline and size
+    else if (item == OVM_FRAMEGEN) {
+        if (!vk_lsfg_available()) { dm_overlay_redraw(); return; }
+        atomic_fetch_xor(&g_set_framegen, 1);
+        settings_save();
+    }
+    else if (item == OVM_FG_TARGET) { menu_set_fg_choice(dm_framegen_target() == 60); return; }
     else if (item == OVM_SR) { atomic_store(&g_set_sr, !atomic_load(&g_set_sr)); settings_save(); }   // the next present draws the frame again through it
+    else if (item == OVM_STRETCH) { atomic_store(&g_set_stretch, !atomic_load(&g_set_stretch)); atomic_fetch_add(&g_fps_ver, 1); settings_save(); }   // (no bit of dm_menu_state is free: the change count draws the panel again) the next present fills the window (or fits it again)
     else if (item == OVM_SHARP) return;   // (the slider is dragged, or stepped with left and right, as the opacity's)
     else if (item == OVM_MODE) { dm_set_opmode(dm_opmode() ? 0 : 1); settings_save(); }   // the game takes it when it goes on
     else if (item == OVM_PAD) { atomic_store(&g_set_labels, !pad_labels()); settings_save(); }   // at once (pad_labels)
@@ -798,10 +891,10 @@ static void menu_do(int item) {
     else if (item == OVM_EXPORT) { if (atomic_load(&g_sv_st) == OVX_BUSY) return; save_export(); }
     else if (item == OVM_IMPORT) { dm_haptics_android_tap(); sp_open(); return; }
     else if (item == OVM_AUDIO) { menu_audio(); }
-    else if (item == OVM_FPS_TGT) {   // the game's frame-rate limit: the game's own -> 60 -> 30 -> the game's own (DM_FPS_TARGET, live; over env.txt's once chosen, as docked)
-        int v = atomic_load(&g_set_fps_tgt), n = v == 0 ? 60 : v == 60 ? 30 : 0;
-        atomic_store(&g_set_fps_tgt, n);
-        if (n) setenv("DM_FPS_TARGET", n == 60 ? "60" : "30", 1); else unsetenv("DM_FPS_TARGET");
+    else if (item == OVM_PIN) {   // the frame-rate pin: follow -> 60 -> 40 -> 30 -> follow (DM_FPS_PIN, live: the governor re-reads it every 30 frames; over env.txt's once chosen)
+        int v = atomic_load(&g_set_fps_pin), n = v == 0 ? 60 : v == 60 ? 40 : v == 40 ? 30 : 0;
+        atomic_store(&g_set_fps_pin, n);
+        if (n) setenv("DM_FPS_PIN", n == 60 ? "60" : n == 40 ? "40" : "30", 1); else unsetenv("DM_FPS_PIN");
         atomic_fetch_add(&g_fps_ver, 1); settings_save();   // (no bit of dm_menu_state is free: the change count draws the panel again, as the stick area's row does)
     }
     else if (item == OVM_OC) {   // the GPU's turbo clock, off -> on (DM_GPU_TURBO, live; auto and need stay env.txt's)
@@ -809,10 +902,12 @@ static void menu_do(int item) {
         if (on) setenv("DM_GPU_TURBO", "1", 1); else unsetenv("DM_GPU_TURBO");
         atomic_fetch_add(&g_fps_ver, 1); settings_save();
     }
+    else if (item == OVM_MOTION) { motion_set(!atomic_load(&g_motion_on)); settings_save(); }   // the device's gyroscope moves player 1's six-axis sensor (live; motion_set)
     else if (item == OVM_EXIT) {   // two presses: the first arms ("Exit game?"), the second ends the game (menu_exit)
         if (atomic_exchange(&g_menu_exit_armed, 1)) menu_exit();
         dm_haptics_android_tap(); dm_overlay_redraw(); return;
     }
+    else if (item == OVM_FG_IMPORT) { menu_lossless_import(); }
     if (item >= 0 && item < OVM_N) dm_haptics_android_tap();
     if (item == OVM_RESUME) menu_close(); else dm_overlay_redraw();
 }
@@ -846,6 +941,7 @@ static void menu_touch(const struct dm_front_input *in, float W, float H) {   //
         g_menu_ptr = id; g_menu_row = row;
         g_menu_down_y = y; g_menu_down_scroll = atomic_load(&g_menu_scroll); g_menu_scrolled = 0;
         g_menu_can_scroll = row > 0 && row < OVM_ROWS - 1 && item != OVM_OPACITY && item != OVM_SHARP && ov_menu_scroll_limit(tab) > 0;
+        g_menu_choice = ov_menu_fg_choice(item) ? ov_menu_fg_choice_at(x, p, slot) : -1;
         if (item == OVM_TAB) menu_tab(ov_menu_tab_at(x, p));   // a tab opens as the finger touches it
         else if (item == OVM_OPACITY) menu_opacity(ov_menu_track_value(x, p, slot));
         else if (item == OVM_SHARP) menu_sharp(ov_menu_track_pct(x, p, slot));
@@ -871,6 +967,11 @@ static void menu_touch(const struct dm_front_input *in, float W, float H) {   //
         int down = g_menu_row; g_menu_ptr = -1; atomic_store(&g_menu_hi, -1);
         if (g_menu_scrolled) { atomic_store(&g_menu_scroll, ov_menu_scroll_drag(tab, g_menu_down_scroll, (g_menu_down_y - y) / vr[3])); dm_overlay_redraw(); return; }   // no snapping or activation on release
         if (down >= 0 && (ov_menu_item(tab, down) == OVM_OPACITY || ov_menu_item(tab, down) == OVM_SHARP)) { settings_save(); dm_overlay_redraw(); }
+        else if (row == down && ov_menu_fg_choice(item)) {
+            int choice = ov_menu_fg_choice_at(x, p, slot);
+            if (choice >= 0 && choice == g_menu_choice) menu_set_fg_choice(choice);
+            else dm_overlay_redraw();
+        }
         else if (row == down && item == OVM_RESUME) {   // the bottom row: Exit game on its left half, Resume on its right — split at the same midline the draw centres its labels on
             float rr[4]; ov_menu_scroll_rowrect(p, tab, offset, row, rr);
             menu_do(x < rr[0] + rr[2] / 2 ? OVM_EXIT : OVM_RESUME);
@@ -890,6 +991,7 @@ static void menu_key(uint64_t bit) {   // a controller key pressed while the men
         for (int k = 0; k < OVM_ROWS; k++) { hi = hi < 0 ? (bit == DM_BTN_UP ? OVM_ROWS - 1 : 1) : (hi + (bit == DM_BTN_UP ? OVM_ROWS - 1 : 1)) % OVM_ROWS; if (ov_menu_item(tab, hi) >= 0) break; }
         atomic_store(&g_menu_hi, hi); atomic_store(&g_menu_scroll, (int)lroundf(ov_menu_scroll_reveal(tab, ov_menu_scroll_rows(atomic_load(&g_menu_scroll)), hi) * OVM_SCROLL_UNITS)); dm_overlay_redraw();
     } else if ((bit == DM_BTN_LEFT || bit == DM_BTN_RIGHT) && item == OVM_OPACITY) { menu_opacity(atomic_load(&g_set_opacity) + (bit == DM_BTN_LEFT ? -5 : 5)); settings_save(); }
+    else if ((bit == DM_BTN_LEFT || bit == DM_BTN_RIGHT) && ov_menu_fg_choice(item)) menu_set_fg_choice(bit == DM_BTN_RIGHT);
     else if ((bit == DM_BTN_LEFT || bit == DM_BTN_RIGHT) && item == OVM_SHARP) { menu_sharp(atomic_load(&g_set_sharp) + (bit == DM_BTN_LEFT ? -25 : 25)); settings_save(); }
     else if ((bit == DM_BTN_LEFT || bit == DM_BTN_RIGHT) && item == OVM_TAB) menu_tab(tab + (bit == DM_BTN_LEFT ? -1 : 1));
     else if (bit == DM_BTN_L || bit == DM_BTN_ZL || bit == DM_BTN_R || bit == DM_BTN_ZR) {
@@ -915,7 +1017,9 @@ int dm_save_note(char *out, int cap) { pthread_mutex_lock(&g_sp_mu); snprintf(ou
 static void *export_run(void *a) {
     (void)a; char name[64], err[600]; int r = dm_saves_export("", name, sizeof name, err, sizeof err);
     pthread_mutex_lock(&g_sp_mu); snprintf(g_sv_note, sizeof g_sv_note, "%s", r ? err : name); pthread_mutex_unlock(&g_sp_mu);
-    atomic_store(&g_sv_st, !r ? OVX_DONE : r == -ENOENT ? OVX_NOSAVE : OVX_FAILED); atomic_fetch_add(&g_sv_n, 1); dm_overlay_redraw();
+    atomic_store(&g_sv_st, !r ? OVX_DONE : r == -ENOENT ? OVX_NOSAVE : OVX_FAILED);
+    atomic_fetch_add(&g_fps_ver, 1);   // the export's name changes while its outcome stays DONE: flip the cache-key toggle so the row is redrawn
+    dm_overlay_redraw();
     return NULL;
 }
 static void save_export(void) {
@@ -1463,10 +1567,24 @@ static void shake_sensor(int on) {
     if (!g_sq || !g_accel) return;
     // the rate goes with the registration: enableSensor + setEventRate left it at the default 200 ms on the Y700 (dumpsys sensorservice), too slow for a flick.
     // 200 Hz with the gyroscope (its samples carry the latest acceleration), 60 Hz for shaking alone
-    if (on) ASensorEventQueue_registerSensor(g_sq, g_accel, g_gyro ? 5000 : 16667, 0); else ASensorEventQueue_disableSensor(g_sq, g_accel);
-    if (g_gyro) { if (on) ASensorEventQueue_registerSensor(g_sq, g_gyro, 5000, 0); else ASensorEventQueue_disableSensor(g_sq, g_gyro); }
+    int gyro = on && g_gyro && atomic_load(&g_motion_on);   // the accelerometer's rate follows the gyroscope's registration (its samples carry the latest acceleration)
+    if (on) ASensorEventQueue_registerSensor(g_sq, g_accel, gyro ? 5000 : 16667, 0); else ASensorEventQueue_disableSensor(g_sq, g_accel);
+    if (g_gyro) { if (gyro) ASensorEventQueue_registerSensor(g_sq, g_gyro, 5000, 0); else ASensorEventQueue_disableSensor(g_sq, g_gyro); }
 }
-static JNIEnv *g_ienv; static jobject g_display; static jmethodID g_mRotation;   // the input thread's JNI: Display.getRotation
+static JNIEnv *g_ienv; static jobject g_display; static jmethodID g_mRotation, g_mRefreshRate;   // the input thread's JNI: Display rotation and refresh
+static _Atomic uint64_t g_display_refresh_ns;
+static _Atomic int g_refresh_requested;
+uint64_t dm_display_refresh_ns(void) {
+    // Serialized by the presenter. Only active frame generation without a driver clock asks.
+    static int64_t next;
+    int64_t now = mono_ns();
+    ALooper *looper = atomic_load(&g_ilooper);
+    if (looper && now >= next) {
+        next = now + 250000000;
+        if (!atomic_exchange(&g_refresh_requested, 1)) ALooper_wake(looper);
+    }
+    return atomic_load(&g_display_refresh_ns);
+}
 static int g_rot;   // the display's rotation, Surface.ROTATION_0..270 = 0..3
 static void rotation_start(void) {
     JavaVM *vm = g_host.vm; JNIEnv *E;
@@ -1477,6 +1595,15 @@ static void rotation_start(void) {
     jmethodID mDisp = cWm ? (*E)->GetMethodID(E, cWm, "getDefaultDisplay", "()Landroid/view/Display;") : NULL; if (jx(E) || !mDisp || !cD) return;
     jobject d = (*E)->CallObjectMethod(E, wm, mDisp); g_mRotation = (*E)->GetMethodID(E, cD, "getRotation", "()I"); if (jx(E) || !d || !g_mRotation) return;
     g_display = (*E)->NewGlobalRef(E, d); g_ienv = E;
+    g_mRefreshRate = (*E)->GetMethodID(E, cD, "getRefreshRate", "()F"); jx(E);
+}
+static void display_refresh_sample(void) {
+    uint64_t period = 0;
+    if (g_display && g_mRefreshRate) {
+        float hz = (*g_ienv)->CallFloatMethod(g_ienv, g_display, g_mRefreshRate);
+        if (!jx(g_ienv) && hz >= 20 && hz <= 1000) period = (uint64_t)(1e9 / hz);
+    }
+    atomic_store(&g_display_refresh_ns, period);
 }
 static void rotation_poll(int64_t now) {
     static int64_t next; static int first = 1;
@@ -1488,6 +1615,7 @@ static void rotation_poll(int64_t now) {
 }
 static void motion_feed(const ASensorEvent *e, const double acc[3]) {   // a gyroscope sample with the latest acceleration (device frame, m/s^2) → the host
     static int log = -1; static int64_t logged;
+    if (!atomic_load(&g_motion_on)) return;   // the menu's row was switched off: in-flight samples after the unregister go nowhere
     if (log < 0) { const char *v = getenv("DM_MOTION_LOG"); log = v && atoi(v) > 0; }
     rotation_poll(e->timestamp);
     double g[3] = {e->vector.x, e->vector.y, e->vector.z}, a[3] = {acc[0], acc[1], acc[2]};
@@ -1539,14 +1667,32 @@ static void shake_start(void) {
     if (!g_accel) { LOG("front end: no accelerometer, shaking the device does nothing"); return; }
     g_sq = ASensorManager_createEventQueue(m, g_ilooper, 2, on_sensor, NULL);
     const char *e = getenv("DM_SHAKE_G"), *mo = getenv("DM_MOTION");
-    if (!(mo && !atoi(mo))) {
+    atomic_store(&g_motion_on, !(mo && !atoi(mo)));   // DM_MOTION=0 (env.txt, the app's per-game setting, settings.txt's motion=) starts it off; the menu's row flips it live
+    if (atomic_load(&g_motion_on)) {
         g_gyro = ASensorManager_getDefaultSensor(m, ASENSOR_TYPE_GYROSCOPE);
-        if (g_gyro) { rotation_start(); LOG("front end: the device's gyroscope (%s) moves the controller's six-axis sensor", ASensor_getName(g_gyro)); }
+        if (g_gyro) LOG("front end: the device's gyroscope (%s) moves the controller's six-axis sensor", ASensor_getName(g_gyro));
         else LOG("front end: no gyroscope: using accelerometer-only shake");
     } else LOG("front end: DM_MOTION=0: using accelerometer-only shake");
     if (g_gyro && motion_raw()) LOG("front end: DM_MOTION_RAW=1: raw device motion without automatic shake override");
     else LOG("front end: shaking the device shakes the controller (threshold %.2f G)", e && atof(e) > 0 ? atof(e) : 1.5);
     shake_sensor(!atomic_load(&g_bg));
+}
+// The pause menu's Motion aiming row (OVM_MOTION): live, and settings.txt's motion= shadows env.txt's DM_MOTION
+// from the first press (as fps_target does). The gyroscope's registration follows at once — shake_sensor re-rates
+// the accelerometer with it (200 Hz with the gyroscope, 60 Hz alone) — and a still sample settles the sensor, so
+// the game reads a resting controller rather than a turn frozen mid-aim.
+static void motion_set(int on) {
+    atomic_store(&g_motion_on, on);
+    setenv("DM_MOTION", on ? "1" : "0", 1);
+    if (on && !g_gyro) {   // booted with DM_MOTION=0: the lookup happens on the first switch-on
+        ASensorManager *m = ASensorManager_getInstanceForPackage(NULL);
+        g_gyro = m ? ASensorManager_getDefaultSensor(m, ASENSOR_TYPE_GYROSCOPE) : NULL;
+        if (g_gyro) LOG("front end: the device's gyroscope (%s) moves the controller's six-axis sensor", ASensor_getName(g_gyro));
+        else LOG("front end: no gyroscope: using accelerometer-only shake");
+    }
+    shake_sensor(!atomic_load(&g_bg));
+    if (!on) { const float rest[3] = {0, 0, -1}, still[3] = {0, 0, 0}; dm_motion_set(rest, still, mono_ns()); }
+    atomic_fetch_add(&g_fps_ver, 1);   // (no bit of dm_menu_state is free: the change count draws the panel again, as the GPU turbo's row does)
 }
 static void *input_thread(void *a) {
     (void)a; JNIEnv *E;
@@ -1563,10 +1709,12 @@ static void *input_thread(void *a) {
         }
     }
     g_ilooper = ALooper_prepare(0);
+    rotation_start();   // frame generation also needs the display's refresh rate when motion sensors are disabled or absent
     shake_start();
     uint64_t prev = 0, latched = 0, sample = 0; int64_t since = 0;
     for (;;) {
         ALooper_pollOnce(latched ? 10 : -1, NULL, NULL, NULL);
+        if (atomic_exchange(&g_refresh_requested, 0)) display_refresh_sample();
         ext_touch_drain();
         if (!dm_external_active()) { prev = latched = 0; atomic_store(&g_ext_presses, 0); atomic_store(&g_ext_touch_enabled, 0); continue; }
         if (atomic_load(&g_ext_touch_enabled)) continue;
@@ -1583,6 +1731,14 @@ static void *input_thread(void *a) {
         prev = b;
     }
     return NULL;
+}
+// Both shells start it (front_input.h): the accelerometer/gyroscope (shake_start), the display's rotation and
+// refresh polling (rotation_start) and the external screen's controller live on this thread. The app's JNI
+// adapter missed it after the neutral-core switch — the gyroscope was never registered (dumpsys sensorservice:
+// no connection from the app's uid) and motion aiming was dead (Tears of the Kingdom's bow, v0.4.1-alpha04).
+void dm_front_input_start(void) {
+    static int started; if (started++) return;
+    pthread_t t; pthread_create(&t, NULL, input_thread, NULL); pthread_detach(t);
 }
 static void on_queue_created(ANativeActivity *a, AInputQueue *q) { (void)a; g_queue = q; while (!g_ilooper) usleep(1000); AInputQueue_attachLooper(q, g_ilooper, 1, on_input, NULL); }
 static void on_queue_destroyed(ANativeActivity *a, AInputQueue *q) { (void)a; AInputQueue_detachLooper(q); g_queue = NULL; }
@@ -1601,14 +1757,36 @@ static void *host_thread(void *a) {
     _exit(rc);
 }
 static void env_file(const char *path) {   // KEY=VALUE per line (# comments): switches without rebuilding, as the iOS app's Documents/env.txt
-    FILE *f = fopen(path, "r"); char line[1024];
-    if (!f) return;
+    FILE *f = fopen(path, "r"); char line[1024], rows[4096] = ""; size_t n = 0; int nrows = 0;
+    if (!f) { LOG("env.txt: none"); return; }
     while (fgets(line, sizeof line, f)) {
         char *e = line + strlen(line); while (e > line && (e[-1] == '\n' || e[-1] == '\r' || e[-1] == ' ')) *--e = 0;
         if (!line[0] || line[0] == '#') continue;
-        char *eq = strchr(line, '='); if (!eq) continue; *eq = 0; setenv(line, eq + 1, 1);
+        char *eq = strchr(line, '='); if (!eq) continue;
+        if (n < sizeof rows) n += (size_t)snprintf(rows + n, sizeof rows - n, "%s%s", nrows ? " " : "", line);   // (before the row is split for setenv)
+        nrows++; *eq = 0; setenv(line, eq + 1, 1);
     }
     fclose(f);
+    // the port's switches (porter's options: DM_VK_MT_REPLAY, DM_VK_DRIVER, DM_MENU_BUTTON..., the profile's env rows, a player's own edits), so a report's log shows them
+    LOG("env.txt: %d rows: %s%s", nrows, rows, n >= sizeof rows ? " ..." : "");
+}
+
+static const char *prop(const char *name, char *v) { if (__system_property_get(name, v) <= 0) snprintf(v, PROP_VALUE_MAX, "?"); return v; }
+// the first line of log.txt: which nx2android built the app (build.py's dm_build_info.h) and the device it runs on, so an issue's log alone names the version
+// and the phone (issue #664's log had neither)
+static void log_build_line(int sdk) {
+    char mf[PROP_VALUE_MAX], md[PROP_VALUE_MAX], dv[PROP_VALUE_MAX], soc[PROP_VALUE_MAX], plat[PROP_VALUE_MAX], rel[PROP_VALUE_MAX], rom[PROP_VALUE_MAX];
+    struct utsname u; if (uname(&u)) snprintf(u.release, sizeof u.release, "?");
+    long pages = sysconf(_SC_PHYS_PAGES), psz = sysconf(_SC_PAGESIZE);
+#ifdef DM_RELEASE
+    const char *kind = "release";
+#else
+    const char *kind = "debug";
+#endif
+    LOG("nx2android %s (%s, from %s), %s host, game %s | device %s %s (%s), SoC %s (%s), Android %s (API %d), build %s, kernel %s, memory %.1f GB",
+        DM_BUILD_VERSION, DM_BUILD_DESCRIBE, DM_BUILD_FROM, kind, DM_GAME_ID,
+        prop("ro.product.manufacturer", mf), prop("ro.product.model", md), prop("ro.product.device", dv), prop("ro.soc.model", soc), prop("ro.board.platform", plat),
+        prop("ro.build.version.release", rel), sdk, prop("ro.build.display.id", rom), u.release, pages > 0 && psz > 0 ? (double)pages * psz / (1 << 30) : 0.0);
 }
 
 static void select_game_language(JNIEnv *env) {
@@ -1719,6 +1897,24 @@ static const char *intent_data_root(JNIEnv *env, ANativeActivity *act) {
     return out;
 }
 
+// Diagnostic aid for the standalone black-screen investigation: the game thread stops presenting
+// ~8 s after boot (splash → menu transition) and the ctl.txt file approach proved too
+// timing-sensitive, so dump the guest threads twice — 15 s after boot and again at 60 s —
+// when the game is sitting on the black screen. Comparing the two dumps shows whether the
+// main thread is stuck at one address (tight spin) or slowly moving on. Unconditional for
+// now; gate or remove once the stall is understood.
+static void *auto_threads_dump(void *arg) {
+    (void)arg;
+    void svc_thread_dump(void);
+    sleep(15);
+    LOG("DM_CTL: guest threads (auto, 15s after boot)");
+    svc_thread_dump();
+    sleep(45);
+    LOG("DM_CTL: guest threads (auto, 60s after boot)");
+    svc_thread_dump();
+    return NULL;
+}
+
 // ---- 中性引导：壳准备好数据根与环境后调用（NativeActivity 的 onCreate、App 的 JNI 适配层、将来的 Linux 前端）。
 // jvm/env/activity 是宿主的 Java 对象（Java 方法回调与监视线程用）。返回 0 = 游戏开跑；非 0 = 壳应当结束自己
 // （存档管理要求结束、RomFS 不可读——退出标记已置，壳在 resume 时结束自己）。----
@@ -1733,13 +1929,17 @@ int dm_front_boot(const char *root, const char *internal, int32_t dpi, int32_t s
     g_dpi = dpi;
     jclass activity_class = (*env)->GetObjectClass(env, activity);
     if (activity_class) g_audio_menu_method = (*env)->GetMethodID(env, activity_class, "openAudioMenu", "()V");
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);   // a shell without the audio menu leaves a pending exception; the next lookup would abort on it
     if (activity_class) g_exit_method = (*env)->GetMethodID(env, activity_class, "exitGame", "()V");   // the pause menu's Exit game (menu_exit); absent in the standalone shell
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    if (activity_class) g_lossless_import_method = (*env)->GetMethodID(env, activity_class, "importLosslessDll", "()V");
     if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
     if (activity_class) (*env)->DeleteLocalRef(env, activity_class);
     char p[700];
     snprintf(p, sizeof p, "%s/log.txt", g_root); char prev[720]; snprintf(prev, sizeof prev, "%s/log.prev.txt", g_root); rename(p, prev);
     if (!freopen(p, "w", stderr)) __android_log_print(ANDROID_LOG_ERROR, "dmhost", "cannot write %s", p);
     setvbuf(stderr, NULL, _IOLBF, 0);
+    log_build_line(sdk);
     setenv("DM_ROOT", g_root, 1);
     snprintf(p, sizeof p, "%s/RomFS", g_root); setenv("DM_ROMFS", p, 0);
     snprintf(p, sizeof p, "%s/save", internal); mkdir(p, 0700); setenv("DM_SAVE", p, 0);
@@ -1755,7 +1955,12 @@ int dm_front_boot(const char *root, const char *internal, int32_t dpi, int32_t s
     select_game_language(env);   // the game's language from the device's locale (DM_LANG=system follows it)
     { const char *e = getenv("DM_MENU_BUTTON"); if (e && *e && !atoi(e)) { atomic_store(&g_menu_btn, 0); LOG("[overlay] DM_MENU_BUTTON=0: no menu button (Back opens the menu)"); } }
 #ifdef DM_RELEASE
-    unsetenv("DM_CTL");   // a release build takes no remote key presses (the control file is a development tool)
+    // The control file stays on in a standalone release too, but only as a diagnostic aid: the file lives in
+    // the pack's own folder (g_root, which the user can reach), so writing "threads" into it while a game sits
+    // on a black screen dumps the guest threads' waits and backtraces to log.txt (ctl_main only reads lines
+    // appended after boot, and retries every 100 ms when the file does not exist yet, so it can be created at
+    // any time). Key-press lines are not used here.
+    { char ctl[700]; snprintf(ctl, sizeof ctl, "%s/ctl.txt", g_root); setenv("DM_CTL", ctl, 1); }
 #endif
     // the save manager's requests (saves_android.c), before the host mounts the save: an import chosen in the menu or pushed by porter, an export porter asks for
     if (dm_saves_start(g_root)) { LOG("[saves] the request asked the app to end: the game is not started"); g_quit = 1; return 1; }
@@ -1774,6 +1979,7 @@ int dm_front_boot(const char *root, const char *internal, int32_t dpi, int32_t s
     if (stk != MAP_FAILED) { mprotect(stk, guard, PROT_NONE); pthread_attr_setstack(&at, stk + guard, ssz); } else pthread_attr_setstacksize(&at, ssz);
     pthread_t t; if (pthread_create(&t, &at, host_thread, NULL)) LOG("[RED] cannot start the host thread"); else pthread_detach(t);
     pthread_attr_destroy(&at);
+    { pthread_t d; if (!pthread_create(&d, NULL, auto_threads_dump, NULL)) pthread_detach(d); }   // guest-thread dumps 15 s and 60 s after boot (black-screen diagnosis)
     return 0;
 }
 // ---- NativeActivity 的壳：回调表、窗口标志与队列线程是它的事；引导交给上面的中性入口 ----
@@ -1789,6 +1995,7 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
     JNIEnv *env = act->env;
     jclass activity_class = (*env)->GetObjectClass(env, act->clazz);
     if (activity_class) g_audio_menu_method = (*env)->GetMethodID(env, activity_class, "openAudioMenu", "()V");
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);   // a shell without the audio menu leaves a pending exception; the next lookup would abort on it
     if (activity_class) g_exit_method = (*env)->GetMethodID(env, activity_class, "exitGame", "()V");   // the pause menu's Exit game (menu_exit); absent in the standalone shell
     if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
     if (activity_class) (*env)->DeleteLocalRef(env, activity_class);
@@ -1798,6 +2005,6 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
         if (named && named[0]) root = named;
     }
     if (dm_front_boot(root, act->internalDataPath, dpi, sdk, act->vm, env, act->clazz, act->assetManager)) return;
-    dm_haptics_android_start(act, atomic_load(&g_set_rumble)); dm_lan_android_start(act);
-    pthread_t t; pthread_create(&t, NULL, input_thread, NULL); pthread_detach(t);
+    dm_haptics_android_start(act->vm, act->env, act->clazz, atomic_load(&g_set_rumble)); dm_lan_android_start(act->vm, act->env, act->clazz);
+    dm_front_input_start();
 }

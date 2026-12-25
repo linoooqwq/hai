@@ -98,4 +98,26 @@ class AgentModelFileTest {
 
         assertEquals("p2", moved.activeId)
     }
+
+    @Test
+    fun theContextWindowSurvivesTheRoundTrip() {
+        val wide = profile("p1").copy(contextWindow = 1_000_000)
+        val text = AgentModelFile.write(listOf(wide), "p1", ::fakeEncrypt)
+
+        val content = AgentModelFile.read(text, ::fakeDecrypt)
+
+        assertEquals(1_000_000L, content.profiles[0].contextWindow)
+    }
+
+    @Test
+    fun aFileFromBeforeTheWindowFieldReadsAsUndeclared() {
+        // 旧文件没有 contextWindow 键：读出来是 0（「没填」），不是崩也不是乱猜
+        val old = """{"schema":1,"activeId":"p1","profiles":[{"id":"p1","providerId":"glm","""" +
+            """"label":"GLM","baseUrl":"https://x","modelName":"glm-4.6","apiKeyEnc":"enc:1-ks","modelIds":[]}]}"""
+
+        val content = AgentModelFile.read(old, ::fakeDecrypt)
+
+        assertEquals(0L, content.profiles[0].contextWindow)
+        assertEquals("sk-1", content.profiles[0].apiKey)
+    }
 }

@@ -4,8 +4,9 @@ import com.nx.android.domain.playback.EnvSwitchChoice
 import java.io.File
 
 /**
- * A data pack's run options: the game's language, the Vulkan driver and the multithread replay state, as env.txt
- * rows the host reads at its start. The options come from the pack's lists (languages.txt, drivers.txt); writing
+ * A data pack's run options: the game's language, the Vulkan driver, the run switches and the external display,
+ * as env.txt rows (most are read by the host at its start; NX2A_EXTERNAL_DISPLAY is the app's own, read when the
+ * game starts). The options come from the pack's lists (languages.txt, drivers.txt); writing
  * replaces only the rows it owns, everything else (the profile's rows, the comments) stays. Free of Android, so
  * the tests run on the JVM.
  */
@@ -72,6 +73,22 @@ internal object PackEnvStore {
     fun movieFast(pack: File): EnvSwitchChoice = switch(pack, "DM_MOVIE_FAST")
 
     /**
+     * The external display (NX2A_EXTERNAL_DISPLAY): the row absent = off, `1` = on. Two states are enough —
+     * there is no profile value to follow (the porter never writes the row, so following it would be off
+     * anyway); the app reads the row itself when the game starts (which window the game draws to is the
+     * app's decision). The key stays out of the DM_ namespace on purpose: the core's settings registry
+     * (dm_settings.c) wants a settings.tsv row for every DM_ name and warns [RED] otherwise, and nothing
+     * in the core reads this app-owned row; NX2A_ is the app's own namespace.
+     */
+    fun externalDisplay(pack: File): Boolean {
+        for (l in lines(pack)) {
+            val (k, v) = splitRow(l)
+            if (k == "NX2A_EXTERNAL_DISPLAY") return v.trim() == "1"
+        }
+        return false
+    }
+
+    /**
      * The default driver: writes [driver] into the pack's row when the row is not there at all (the player never
      * picked one). An empty row — the player picked the device's own driver — is left alone: the default never
      * takes that choice back.
@@ -82,22 +99,28 @@ internal object PackEnvStore {
         set(pack, lang, driver)
     }
 
-    /** Sets the language and driver rows, leaving the three switch rows as they were. */
+    /** Sets the language and driver rows, leaving the switch rows as they were. */
     fun set(pack: File, lang: String?, driver: String?) =
-        set(pack, lang, driver, mtReplay(pack), menuButton(pack), movieFast(pack))
+        set(pack, lang, driver, mtReplay(pack), menuButton(pack), movieFast(pack), externalDisplay(pack))
 
     /** Sets all rows; a caller that only changes one switch keeps the current values of the others. */
     fun set(pack: File, lang: String?, driver: String?, replay: EnvSwitchChoice) =
-        set(pack, lang, driver, replay, menuButton(pack), movieFast(pack))
+        set(pack, lang, driver, replay, menuButton(pack), movieFast(pack), externalDisplay(pack))
+
+    /** The three switches without the external display: the panel's older callers (tests, defaults). */
+    fun set(pack: File, lang: String?, driver: String?, replay: EnvSwitchChoice,
+            menuButton: EnvSwitchChoice, movieFast: EnvSwitchChoice) =
+        set(pack, lang, driver, replay, menuButton, movieFast, externalDisplay(pack))
 
     /**
      * Sets the rows (null removes one, an empty driver writes an empty row); the file's other lines keep their
      * places. A switch row is dropped when it follows the profile, and appended as `1`/`0` for an explicit choice
-     * so it overrides an earlier profile row in the host's sequential env parsing.
+     * so it overrides an earlier profile row in the host's sequential env parsing. The external display is a plain
+     * boolean: on writes `1`, off drops the row (the row's absence is off — nothing else writes it).
      */
     fun set(pack: File, lang: String?, driver: String?, replay: EnvSwitchChoice,
-            menuButton: EnvSwitchChoice, movieFast: EnvSwitchChoice) {
-        val owned = setOf("DM_LANG", "DM_VK_DRIVER", "DM_VK_MT_REPLAY", "DM_MENU_BUTTON", "DM_MOVIE_FAST")
+            menuButton: EnvSwitchChoice, movieFast: EnvSwitchChoice, external: Boolean) {
+        val owned = setOf("DM_LANG", "DM_VK_DRIVER", "DM_VK_MT_REPLAY", "DM_MENU_BUTTON", "DM_MOVIE_FAST", "NX2A_EXTERNAL_DISPLAY")
         val rest = lines(pack).filter { l -> splitRow(l).first !in owned }.toMutableList()
         lang?.let { rest.add("DM_LANG=$it") }
         driver?.let { rest.add("DM_VK_DRIVER=$it") }
@@ -110,6 +133,7 @@ internal object PackEnvStore {
                 EnvSwitchChoice.FOLLOW -> Unit
             }
         }
+        if (external) rest.add("NX2A_EXTERNAL_DISPLAY=1")
         val env = File(pack, "env.txt")
         val tmp = File(pack, "env.txt.new")
         tmp.writeText((rest + "").joinToString("\n"), Charsets.UTF_8)   // trailing newline, as the porter wrote it

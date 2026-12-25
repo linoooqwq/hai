@@ -10,11 +10,23 @@ import android.view.Surface
  */
 object Native {
 
+    /** 能力位：宿主能接第二个窗口（游戏到外接屏上，手机当手柄） */
+    const val FRONT_CAPS_EXTERNAL = 4
+    /** 能力位：宿主有画面页（超分、铺满屏幕、锐度；老宿主没有这个入口） */
+    const val FRONT_CAPS_DISPLAY = 8
+
     /** 启动宿主：pack 是数据目录（数据根），internal 是 App 的私有目录（存档与临时文件），env 是启动前的环境行 */
     @JvmStatic external fun start(pack: String, internal: String, titleId: String?, dpi: Int, env: Array<String>, ctx: android.content.Context): Boolean
 
     /** 游戏的呈现目标（SurfaceView 的 surface；null = 它没了，交换链先销毁再返回） */
     @JvmStatic external fun setSurface(surface: Surface?)
+
+    /**
+     * 外接屏的画面：App 在接上的显示器（USB-C 的 DP 输出、扩展坞）上开一个 presentation，
+     * 把它的 surface 交给宿主——游戏画到那里，手机（平板）自己变成手柄。
+     * 传 null 表示那块屏没了：游戏回到手机自己的画面。
+     */
+    @JvmStatic external fun externalSurface(surface: Surface?)
 
     /** 游戏性能模式（系统的游戏档位推给宿主，宿主据此换节奏策略） */
     @JvmStatic external fun perfGameMode(mode: Int)
@@ -33,4 +45,10 @@ object Native {
 
     /** 宿主现在的音频输出设备（0 = 跟随系统） */
     @JvmStatic external fun audioGet(): Int
+
+    /**
+     * 宿主的前端版本（能力位）：旧前端的宿主没有这个入口（调用即抛 UnsatisfiedLinkError），App 据此
+     * 认出「这个数据包是用旧前端编的」，请玩家重新移植。位：4 = 外接屏（dm_front_external_window）。
+     */
+    @JvmStatic external fun frontCaps(): Int
 }

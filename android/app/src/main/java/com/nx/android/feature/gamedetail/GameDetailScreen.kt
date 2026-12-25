@@ -17,10 +17,10 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -31,7 +31,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.Build
-import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteForever
@@ -39,6 +38,8 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.IosShare
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SdCard
 import androidx.compose.material.icons.filled.Tune
@@ -92,30 +93,34 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.nx.android.ExportService
 import com.nx.android.R
 import com.nx.android.agent.ui.AgentEntry
 import com.nx.android.app.GameShortcuts
+import com.nx.android.appstate.ExportState
 import com.nx.android.appstate.LibraryState
 import com.nx.android.appstate.PortState
 import com.nx.android.domain.drivers.Driver
+import com.nx.android.data.AdbChannels
+import com.nx.android.data.AdbPairing
 import com.nx.android.data.GameIcon
 import com.nx.android.data.GameLog
-import com.nx.android.ExportService
-import com.nx.android.data.AdbPairing
-import com.nx.android.appstate.ExportState
 import com.nx.android.data.LogBundle
 import com.nx.android.data.SaveShare
+import com.nx.android.data.ShizukuChannel
 import com.nx.android.data.StorageVolumes
+import com.nx.android.domain.ApkMeta
+import com.nx.android.domain.ApkMetaStore
+import com.nx.android.domain.ChannelState
+import com.nx.android.domain.ExportChannel
+import com.nx.android.domain.GameApkExport
+import com.nx.android.domain.GameApkExportService
 import com.nx.android.domain.GameIdentity
 import com.nx.android.domain.GAME_FILE_EXTENSIONS
 import com.nx.android.domain.GameCleanup
 import com.nx.android.domain.GameEntry
-import com.nx.android.domain.GameApkExport
-import com.nx.android.domain.GameStatus
-import com.nx.android.domain.ChannelState
-import com.nx.android.domain.GameApkExportService
-import com.nx.android.domain.ApkMeta
 import com.nx.android.domain.GameRef
+import com.nx.android.domain.GameStatus
 import com.nx.android.domain.LibraryLogic
 import com.nx.android.domain.PackMover
 import com.nx.android.domain.PortablePack
@@ -135,6 +140,7 @@ import com.nx.android.feature.filepicker.PickerRequest
 import com.nx.android.core.ui.components.PickRow
 import com.nx.android.core.ui.components.QuietButton
 import com.nx.android.core.ui.components.StatusDot
+import com.nx.android.core.ui.components.SwitchRow
 import com.nx.android.core.ui.components.rememberPageScroll
 import com.nx.android.core.ui.components.rememberGameIcon
 import com.nx.android.core.ui.components.sizeText
@@ -166,7 +172,7 @@ private fun versionTag(ported: Ported?): String? =
 private enum class Removal { CACHE, DELETE, FORGET }
 
 /** 配置抽屉的分页：概览、运行、存档；管理动作仍在头部的下拉里。 */
-private enum class DetailTab { OVERVIEW, RUN, SAVES }
+private enum class DetailTab { OVERVIEW, RUN, SAVES, MODS }
 
 /** 等宽下划线页签：选中的一页文字亮起并带强调色下划线；没有胶囊、没有分割线。 */
 @Composable
@@ -204,7 +210,6 @@ private fun DetailTabStrip(current: DetailTab, labels: List<String>, shoulderHin
 private data class RemovalRequest(val kind: Removal, val plan: GameCleanup.Plan,
                                   val unreachable: List<File> = emptyList())
 
-/** 导出 APK 的说明框里要说清的事：数据多大（后台统计，出来前是 null）、进哪。APK 不落任何地方。 */
 private data class ApkExportPlan(
     val gameDir: String,       // 导出游戏自己的目录（数据最后搬进这里）
     val packageName: String,   // 导出游戏的包名
@@ -219,7 +224,7 @@ private data class ApkExportPlan(
 private fun apkFailureText(failure: String?): String {
     val locale = LocalAppLocale.current
     return when (failure) {
-                "no_space" -> locale.str(R.string.lib_apk_export_err_space)
+        "no_space" -> locale.str(R.string.lib_apk_export_err_space)
         "no_romfs" -> locale.str(R.string.lib_apk_export_err_romfs)
         "no_manifest", "no_package", "no_pack" -> locale.str(R.string.lib_apk_export_err_pack)
         "build_failed", "no_font" -> locale.str(R.string.lib_apk_export_err_build)
@@ -237,35 +242,58 @@ private fun apkFailureText(failure: String?): String {
 fun GameDetailRoute(lib: LibraryState, port: PortState,
                     e: GameEntry, installedDrivers: List<Driver>, actions: AppActions, onGoBuilds: () -> Unit,
                     onRequest: (PickerRequest) -> Unit, onClose: () -> Unit, navActive: Boolean = false,
-                    onOpenAgent: () -> Unit = {}, agentVisible: Boolean = true) {
+                    onOpenAgent: () -> Unit = {}, agentVisible: Boolean = true,
+                    onExportBuildCore: ((String, String) -> Unit)? = null) {
     val viewModel: GameDetailViewModel = hiltViewModel(key = "game-detail-${e.key}")
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     LaunchedEffect(e.titleId, e.pack?.pack) { viewModel.open(e.titleId, e.pack?.pack) }
     DisposableEffect(viewModel, e.titleId) {
         onDispose { viewModel.close(e.titleId) }
     }
+    // 「重建运行库」先弹构建包选择（main、全局 edge 与本游戏自己的构建包），选完才走重建那扇门
+    var rebuildCoreFor by remember { mutableStateOf<Pair<File, String>?>(null) }
+    rebuildCoreFor?.let { (pack, label) ->
+        BuildCoreDialog(
+            viewModel = viewModel, pack = pack, titleId = e.titleId,
+            onConfirm = { config ->
+                rebuildCoreFor = null
+                actions.onRunRebuild(pack, label, config)
+            },
+            onDismiss = { rebuildCoreFor = null },
+        )
+    }
     GameDetailScreen(lib, port, e, installedDrivers, viewModel.saveRepository, viewModel.saveIo,
         viewModel.exportService, viewModel.exportState, viewModel.apkMetaStore,
         uiState, viewModel::selectLanguage, viewModel::selectDriver, viewModel::selectReplay,
-        viewModel::selectMenuButton, viewModel::selectMovieFast,
+        viewModel::selectFpsTarget, viewModel::selectMenuButton, viewModel::selectMovieFast,
+        viewModel::selectExternalDisplay,
+        viewModel::selectMod, viewModel::importMod, viewModel::deleteMod,
         actions, onGoBuilds, onRequest, onClose,
-        navActive = navActive, onOpenAgent = onOpenAgent, agentVisible = agentVisible)
+        navActive = navActive, onOpenAgent = onOpenAgent, agentVisible = agentVisible,
+        onExportBuildCore = onExportBuildCore,
+        onRebuildRequest = { pack, label -> rebuildCoreFor = pack to label })
 }
 
 @Composable
 private fun GameDetailScreen(lib: LibraryState, port: PortState,
                         e: GameEntry, installedDrivers: List<Driver>, saveRepository: SaveRepository,
                         saveIo: SaveIo, exportService: GameApkExportService, exportState: ExportState,
-                        apkMetaStore: com.nx.android.domain.ApkMetaStore,
+                        apkMetaStore: ApkMetaStore,
                         detailState: GameDetailUiState,
                         onSelectLanguage: (String?) -> Unit, onSelectDriver: (String?) -> Unit,
                         onSelectReplay: (EnvSwitchChoice) -> Unit,
+                        onSelectFpsTarget: (Int) -> Unit,
                         onSelectMenuButton: (EnvSwitchChoice) -> Unit,
                         onSelectMovieFast: (EnvSwitchChoice) -> Unit,
+                        onSelectExternalDisplay: (Boolean) -> Unit,
+                        onSelectMod: (String?) -> Unit, onImportMod: (File) -> Unit,
+                        onDeleteMod: (String) -> Unit,
                         actions: AppActions, onGoBuilds: () -> Unit,
                         onRequest: (PickerRequest) -> Unit, onClose: () -> Unit,
                         navActive: Boolean = false, onOpenAgent: () -> Unit = {},
-                        agentVisible: Boolean = true) {
+                        agentVisible: Boolean = true,
+                        onExportBuildCore: ((String, String) -> Unit)? = null,
+                        onRebuildRequest: (File, String) -> Unit = { _, _ -> }) {
     val locale = LocalAppLocale.current
     val status = lib.statusOf(e)
     // Title ID：游戏的身份（还没构建过的还没有）
@@ -274,12 +302,38 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
     val scope = rememberCoroutineScope()
     var tab by rememberSaveable { mutableIntStateOf(DetailTab.OVERVIEW.ordinal) }
     var menuOpen by remember { mutableStateOf(false) }
+    // 导出构建包：这局不是 main 构建的才给这个条目，二次确认后导出配置档案包
+    var exportCoreConfirm by remember { mutableStateOf(false) }
+    if (exportCoreConfirm) {
+        AlertDialog(
+            onDismissRequest = { exportCoreConfirm = false },
+            title = { Text(locale.str(R.string.lib_export_build_core)) },
+            text = {
+                Text(
+                    locale.str(R.string.lib_export_build_core_confirm),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    exportCoreConfirm = false
+                    if (titleId.isNotBlank()) onExportBuildCore?.invoke(titleId, detailState.builtCoreFolder)
+                }) { Text(locale.str(R.string.common_export)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { exportCoreConfirm = false }) {
+                    Text(locale.str(R.string.common_cancel))
+                }
+            },
+        )
+    }
     // 分页各自保留滚动位置：切回去时不从头开始
     val overviewScroll = rememberPageScroll()
     val runScroll = rememberPageScroll()
     val savesScroll = rememberPageScroll()
+    val modsScroll = rememberPageScroll()
     var removal by remember { mutableStateOf<RemovalRequest?>(null) }
-    // 删除存档：等玩家确认（删的是游戏自己的进度，不可恢复）
+    // 删除存档：点菜单里的「删除存档」先弹确认框（不可恢复），确认之后才真的删
     var pendingDelete by remember { mutableStateOf(false) }
     // 可移动卡（SD 卡）上 App 自己的端口目录：插着才有
     val cardDirs = remember { StorageVolumes.removablePortsDirs(context) }
@@ -302,8 +356,10 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
     var apkAuthor by remember { mutableStateOf("") }
     var apkEmail by remember { mutableStateOf("") }
     // 通道三态（就绪 / 无线调试没开 / 未配对）：说明框打开时查一次；从设置回来（ON_RESUME）与配对完成
-    // 都再查一次（null = 还在查）
+    // 都再查一次（null = 还在查）。查的是所选通道（无线调试或 Shizuku，见 apkUsing）。
     var apkChannel by remember { mutableStateOf<ChannelState?>(null) }
+    // 所选通道：弹框开着读一次 prefs；切换在「改用」按钮处落 prefs，探测回来顺带重读
+    var apkUsing by remember { mutableStateOf<ExportChannel?>(null) }
     var apkProbe by remember { mutableStateOf(0) }
     // 进度与结果在 exportState 那口里：活儿跑在前台 ExportService 里，App 退到后台也不死
     // 正在搬移/删除时：返回键不做事（别把进行中的动作打断，面板也别关）
@@ -326,6 +382,11 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    // 所选通道（读在后台：prefs 第一次读要进盘）
+    LaunchedEffect(apkPlan, apkStep, apkProbe) {
+        if (apkPlan == null || apkStep != 0) { apkUsing = null; return@LaunchedEffect }
+        apkUsing = withContext(Dispatchers.IO) { exportService.usingChannel() }
     }
     // 查通道（查在后台）；配对在跑的时候不打扰
     LaunchedEffect(apkPlan, apkStep, apkProbe, AdbPairing.state) {
@@ -472,6 +533,21 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
         }
     }
 
+    /** 确认之后真的删存档：删掉活存档与设备存档（删掉了没有由存档那边说了算） */
+    fun doDeleteSave() {
+        // 存档按数据包清单里的 title id 分着（导出、导入用的是同一个）
+        val id = ported?.titleId ?: titleId
+        scope.launch {
+            val r = saveRepository.erase(id)
+            r.onSuccess { removed ->
+                actions.onToast(
+                    if (removed) locale.str(R.string.lib_deleted) else locale.str(R.string.lib_no_saves))
+            }.onFailure {
+                actions.onToast(locale.str(R.string.lib_delete_failed, failureText(locale, it)))
+            }
+        }
+    }
+
     /** 确认之后真的搬（后台线程，卡上写入很慢） */
     fun doMove(target: File) {
         moveTarget = null
@@ -485,21 +561,6 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                 if (r.ok) locale.str(R.string.lib_pack_moved)
                 else locale.str(R.string.lib_pack_move_failed, r.failure ?: "")
             )
-        }
-    }
-
-    /** 确认之后真的删存档：删掉活存档与设备存档（删掉了没有由存档那边说了算） */
-    fun doDeleteSave() {
-        // 存档按数据包清单里的 title id 分着（导出、导入用的是同一个）
-        val id = ported?.titleId ?: titleId
-        scope.launch {
-            val r = saveRepository.erase(id)
-            r.onSuccess { removed ->
-                actions.onToast(
-                    if (removed) locale.str(R.string.lib_deleted) else locale.str(R.string.lib_no_saves))
-            }.onFailure {
-                actions.onToast(locale.str(R.string.lib_delete_failed, failureText(locale, it)))
-            }
         }
     }
 
@@ -582,7 +643,7 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
         val ref = gameRef() ?: return
         // 描述写死：不多解释，跟着数据走
         val meta = ApkMeta(packageName = apkPackage.trim(), versionName = apkVersion.trim(),
-            author = apkAuthor.trim(), email = apkEmail.trim(), description = "power by nx2arm")
+            author = apkAuthor.trim(), email = apkEmail.trim(), description = "power by nx2androidX")
         if (meta.packageName.isBlank()) return
         apkMetaStore.write(e.titleId, meta)
         apkMetaStore.recordUsed(e.titleId, meta.versionName)
@@ -610,11 +671,23 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
         AdbPairing.openDeveloperOptions(context)
     }
 
+    /**
+     * 通道切换（无线调试 / Shizuku）：选择落进 prefs（一次导出从头到尾走同一条），重查通道。
+     * 离开无线调试时把还在跑的配对收掉——Shizuku 用不上那条通知。
+     */
+    fun switchChannel(c: ExportChannel) {
+        if (exportService.usingChannel() == c) return
+        exportService.useChannel(c)
+        if (c == ExportChannel.SHIZUKU && AdbPairing.state !is AdbPairing.State.Idle) AdbPairing.cancel(context)
+        apkProbe++
+    }
+
     /** 数据再搬一次（重试）：三态各走各的——没开就去开、没配对就配、就绪直接交给前台服务 */
     fun moveAgain() {
         val r = exportState.result ?: return
         val ref = gameRef() ?: return
         scope.launch {
+            val using = withContext(Dispatchers.IO) { exportService.usingChannel() }
             when (withContext(Dispatchers.IO) { exportService.channel() }) {
                 ChannelState.READY -> try {
                     ExportService.startMove(context, ref, r.packageName)
@@ -627,10 +700,13 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                     }
                 }
                 ChannelState.OFF -> {
-                    actions.onToast(locale.str(R.string.lib_apk_channel_off))
-                    AdbPairing.openDeveloperOptions(context)
+                    actions.onToast(locale.str(if (using == ExportChannel.SHIZUKU) R.string.lib_apk_channel_shizuku_off
+                                               else R.string.lib_apk_channel_off))
+                    if (using == ExportChannel.SHIZUKU) ShizukuChannel.openManager(context)
+                    else AdbPairing.openDeveloperOptions(context)
                 }
-                ChannelState.UNPAIRED -> startPairing()
+                ChannelState.UNPAIRED ->
+                    if (using == ExportChannel.SHIZUKU) ShizukuChannel.requestPermission() else startPairing()
             }
         }
     }
@@ -684,8 +760,8 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                 .fillMaxHeight()
                 .background(NxPalette.Surface),
         ) {
-            Column(Modifier.fillMaxSize().clickable(enabled = false) {}) {
-                Column(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 24.dp)) {
+        Column(Modifier.fillMaxSize().clickable(enabled = false) {}) {
+            Column(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 24.dp)) {
                 // 头部固定：标题与元信息；管理动作留在原来的下拉里
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Column(Modifier.weight(1f)) {
@@ -705,7 +781,10 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                         QuietButton(locale.str(R.string.lib_manage), onClick = { menuOpen = !menuOpen },
                             modifier = Modifier.width(112.dp),
                             trailing = { Icon(Icons.Filled.KeyboardArrowDown, null, Modifier.size(18.dp)) })
-                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        DropdownMenu(
+                            expanded = menuOpen,
+                            onDismissRequest = { menuOpen = false },
+                        ) {
                             // 构建入口搬到这里，抽屉里不再摆运行/构建按钮
                             DropdownMenuItem(
                                 text = { Text(locale.str(R.string.lib_rebuild_port_action)) },
@@ -723,11 +802,17 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                                         else shareGameLog(p)
                                     },
                                 )
+                                // 发送到桌面：桌面快捷方式（pin shortcut），点击与库页卡片走同一扇门（已完成的游戏才有）
                                 DropdownMenuItem(
                                     text = { Text(locale.str(R.string.lib_pin_shortcut)) },
                                     leadingIcon = { Icon(Icons.Filled.Home, null, Modifier.size(18.dp)) },
-                                    onClick = { menuOpen = false; actions.onSendToDesktop(e) },
+                                    onClick = {
+                                        menuOpen = false
+                                        actions.onSendToDesktop(e)
+                                    },
                                 )
+                                // 导入的包已经在玩家自己挑的目录里了：搬它没有意义。
+                                // 搬移要有落点：包在卡上（搬回手机），或者有一张插着的卡（搬过去）。
                                 if (!e.isImported && (packOnCard != null || cardDirs.isNotEmpty())) {
                                     DropdownMenuItem(
                                         text = { Text(locale.str(if (packOnCard != null) R.string.lib_pack_move_back else R.string.lib_pack_move_to_card)) },
@@ -735,6 +820,8 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                                         onClick = { menuOpen = false; askMove() },
                                     )
                                 }
+                                // 导出：把这个移植变成一个文件夹（数据包 + 散装的游戏文件）
+                                // 导入的包本身就是那个文件夹了（还是玩家自己的文件）：再导出只是原样拷一遍
                                 if (e.exportable) {
                                     DropdownMenuItem(
                                         text = { Text(locale.str(R.string.lib_pack_export_action)) },
@@ -747,6 +834,14 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                                         onClick = { menuOpen = false; askExportApk() },
                                     )
                                 }
+                                // 这局不是 main 构建的：把它用的构建包导成配置档案包
+                                if (detailState.builtCoreFolder.isNotEmpty() && onExportBuildCore != null) {
+                                    DropdownMenuItem(
+                                        text = { Text(locale.str(R.string.lib_export_build_core)) },
+                                        leadingIcon = { Icon(Icons.Filled.IosShare, null, Modifier.size(18.dp)) },
+                                        onClick = { menuOpen = false; exportCoreConfirm = true },
+                                    )
+                                }
                                 DropdownMenuItem(
                                     text = { Text(locale.str(R.string.lib_rebuild_runtime_action)) },
                                     leadingIcon = { Icon(Icons.Filled.Build, null, Modifier.size(18.dp)) },
@@ -754,7 +849,7 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                                         menuOpen = false
                                         val p = ported
                                         if (p == null) actions.onToast(locale.str(R.string.lib_artifact_missing))
-                                        else actions.onRunRebuild(p.pack, e.label)
+                                        else onRebuildRequest(p.pack, e.label)
                                     },
                                 )
                                 if (!cacheLocked && !e.isImported) {
@@ -770,6 +865,7 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                                     onClick = { menuOpen = false; pendingDelete = true },
                                 )
                                 if (e.isImported) {
+                                    // 移出：只忘路径，那个文件夹里的文件原地不动（那是玩家的文件）
                                     DropdownMenuItem(
                                         text = { Text(locale.str(R.string.lib_forget_action), color = NxPalette.Danger) },
                                         leadingIcon = { Icon(Icons.Filled.Delete, null, Modifier.size(18.dp), tint = NxPalette.Danger) },
@@ -783,6 +879,7 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                                     )
                                 }
                             } else if (e.isImported) {
+                                // 移出：只忘路径，那个文件夹里的文件原地不动（那是玩家的文件）
                                 DropdownMenuItem(
                                     text = { Text(locale.str(R.string.lib_forget_action), color = NxPalette.Danger) },
                                     leadingIcon = { Icon(Icons.Filled.Delete, null, Modifier.size(18.dp), tint = NxPalette.Danger) },
@@ -805,44 +902,47 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                         }
                     }
                 }
-                }
-                Column(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 18.dp)) {
+            }
+            Column(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 18.dp)) {
                 DetailTabStrip(
                     current = DetailTab.values()[tab],
                     labels = listOf(
                         stringResource(R.string.lib_tab_overview),
                         stringResource(R.string.lib_tab_run),
                         stringResource(R.string.lib_tab_saves),
+                        stringResource(R.string.lib_tab_mods),
                     ),
                     shoulderHint = stringResource(R.string.lib_tab_shoulder_hint),
                     onChange = { tab = it.ordinal },
                 )
-                }
-                // 每个分页有自己的滚动位置，切回来时还在原处
-                val contentScroll = when (DetailTab.values()[tab]) {
-                    DetailTab.OVERVIEW -> overviewScroll
-                    DetailTab.RUN -> runScroll
-                    DetailTab.SAVES -> savesScroll
-                }
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .verticalScroll(contentScroll)
-                        // 底部多留一截：右下角那个入口占着的地方，滚到最后一项时不被它压住
-                        .padding(start = 24.dp, end = 24.dp, top = 18.dp, bottom = 90.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    when (DetailTab.values()[tab]) {
-                        DetailTab.OVERVIEW -> {
-                          Column(
+            }
+            // 每个分页有自己的滚动位置，切回来时还在原处
+            val contentScroll = when (DetailTab.values()[tab]) {
+                DetailTab.OVERVIEW -> overviewScroll
+                DetailTab.RUN -> runScroll
+                DetailTab.SAVES -> savesScroll
+                DetailTab.MODS -> modsScroll
+            }
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .verticalScroll(contentScroll)
+                    // 底部多留一截：右下角那个入口占着的地方，滚到最后一项时不被它压住
+                    .padding(start = 24.dp, end = 24.dp, top = 18.dp, bottom = 90.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                when (DetailTab.values()[tab]) {
+                    DetailTab.OVERVIEW -> {
+                        Column(
                             Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
                                 .padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
-                          ) {
+                        ) {
+                            // 源文件在的时候告诉玩家它在哪；不在了（挪走腾空间去了）就说明它不在了
                             e.sourcePath?.let {
                                 Hint(it, size = 11.sp)
                                 if (e.source == null) Hint(locale.str(R.string.lib_source_missing), size = 11.sp)
@@ -853,13 +953,17 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                                     Hint(locale.str(R.string.lib_porting_see_builds))
                                     Spacer(Modifier.height(6.dp))
                                     CapsuleButton(locale.str(R.string.lib_view_builds), {
+                                        // 第一次构建还没有源文件的记忆：那就带着正在跑的那个构建的源文件去
                                         lib.buildsTarget = e.source ?: port.gameFile.takeIf { port.running }?.let { File(it) }
                                         onClose()
                                         onGoBuilds()
                                     }, modifier = Modifier.fillMaxWidth())
                                 }
                                 status == GameStatus.DONE -> {
-                                    if (e.isImported) Hint(locale.str(R.string.lib_pack_imported_hint), size = 11.sp)
+                                    // 导入的包：文件在玩家自己挑的目录里，App 不拥有它
+                                    if (e.isImported) {
+                                        Hint(locale.str(R.string.lib_pack_imported_hint), size = 11.sp)
+                                    }
                                     if (ported == null) {
                                         Hint(locale.str(R.string.lib_artifact_missing_state))
                                     } else {
@@ -867,6 +971,7 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                                     }
                                 }
                                 else -> {
+                                    // 导入的包够不着了（卡不在？）：说清楚，别让它看着像一个没移植的游戏
                                     if (e.isImported && ported == null) {
                                         Hint(locale.str(R.string.lib_pack_imported_unreachable), size = 11.sp)
                                     } else {
@@ -875,34 +980,52 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                                     }
                                 }
                             }
-                          }
                         }
-                        DetailTab.RUN -> {
-                            if (status == GameStatus.DONE && ported != null) {
-                                RunOptions(installedDrivers, detailState.runOptions, detailState.runOptionsFailure,
-                                    onSelectLanguage, onSelectDriver, onSelectReplay,
-                                    onSelectMenuButton, onSelectMovieFast)
-                            } else {
-                                Hint(locale.str(R.string.lib_run_options_unavailable), size = 11.sp)
-                            }
+                    }
+                    DetailTab.RUN -> {
+                        if (status == GameStatus.DONE && ported != null) {
+                            RunOptions(installedDrivers, detailState.runOptions, detailState.runOptionsFailure,
+                                detailState.fpsTarget,
+                                onSelectLanguage, onSelectDriver, onSelectFpsTarget, onSelectReplay,
+                                onSelectMenuButton, onSelectMovieFast,
+                                detailState.runOptions?.externalDisplay ?: false, onSelectExternalDisplay)
+                        } else {
+                            Hint(locale.str(R.string.lib_run_options_unavailable), size = 11.sp)
                         }
-                        DetailTab.SAVES -> {
-                            if (ported != null) {
-                                SaveRows(ported, e.label, saveRepository, saveIo, actions.onToast,
-                                    showHeading = false)
-                            } else {
-                                Hint(locale.str(R.string.lib_saves_unavailable), size = 11.sp)
+                    }
+                    DetailTab.SAVES -> {
+                        if (ported != null) {
+                            SaveRows(ported, e.label, saveRepository, saveIo, actions.onToast,
+                                showHeading = false)
+                        } else {
+                            Hint(locale.str(R.string.lib_saves_unavailable), size = 11.sp)
+                        }
+                    }
+                    DetailTab.MODS -> {
+                        if (titleId.isBlank()) {
+                            Hint(locale.str(R.string.lib_mods_unavailable), size = 11.sp)
+                        } else {
+                            detailState.mods?.let { mods ->
+                                ModRows(mods,
+                                    onSelect = onSelectMod,
+                                    onImport = {
+                                        onRequest(PickerRequest(PickerMode.FILE, setOf("zip"), File("/storage"),
+                                            locale.str(R.string.lib_mods_import),
+                                            onPicked = { f -> onImportMod(f) }))
+                                    },
+                                    onDelete = onDeleteMod)
                             }
                         }
                     }
                 }
             }
-            // 助手的入口：贴在面板自己的右下角，不拖（面板盖住了页面的那一角，入口得由面板带）
-            Box(Modifier.align(Alignment.BottomEnd).padding(24.dp)) {
-                if (agentVisible) {
-                    AgentEntry(onClick = onOpenAgent)
-                }
+        }
+        // 助手的入口：贴在面板自己的右下角，不拖（面板盖住了页面的那一角，入口得由面板带）
+        Box(Modifier.align(Alignment.BottomEnd).padding(24.dp)) {
+            if (agentVisible) {
+                AgentEntry(onClick = onOpenAgent)
             }
+        }
         }
     }
 
@@ -1087,15 +1210,19 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
         }
     }
 
-    // 第一步：数据通道。三态：无线调试没开（去开）/ 未配对（通知收码）/ 就绪（下一步）。
-    // 配好不自动走——「下一步」亮起，点了才进第二步
+    // 第一步：数据通道。所选通道（无线调试 / Shizuku）的三态：没开（去开）/ 未配对未授权（收码或授权）/
+    // 就绪（下一步）。配好/授权不自动走——「下一步」亮起，点了才进第二步
     if (apkPlan != null && apkStep == 0) {
+        val shizuku = apkUsing == ExportChannel.SHIZUKU
+        // Shizuku 的「改用」按钮只在管理器装着时才有意义（服务与授权弹窗都是它的）
+        val shizukuThere = remember { ShizukuChannel.installed(context) }
         ExportCard(
             title = locale.str(R.string.lib_apk_channel_title),
             maxWidth = 320.dp,
             onClose = { closeApkDialogs() },
             content = {
-                Text(locale.str(R.string.lib_apk_channel_body),
+                Text(locale.str(if (shizuku) R.string.lib_apk_channel_shizuku_body
+                                else R.string.lib_apk_channel_body),
                      style = MaterialTheme.typography.bodySmall,
                      color = MaterialTheme.colorScheme.onSurfaceVariant)
                 // 状态行 + 手动「刷新」（点了就重查；配对在跑时刷新不起作用）
@@ -1106,10 +1233,19 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                             CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                             Text(st.step, style = MaterialTheme.typography.bodySmall)
                         }
+                        is AdbPairing.State.Waiting -> Text(
+                            locale.str(if (st.pairPort != null) R.string.phantom_waiting_port else R.string.phantom_waiting,
+                                st.pairPort ?: 0),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        is AdbPairing.State.Failed -> Text(st.message,
+                            style = MaterialTheme.typography.bodySmall, color = NxPalette.Danger)
                         else -> when (apkChannel) {
-                            ChannelState.OFF -> Text(locale.str(R.string.lib_apk_channel_off),
+                            ChannelState.OFF -> Text(locale.str(if (shizuku) R.string.lib_apk_channel_shizuku_off
+                                                                else R.string.lib_apk_channel_off),
                                 style = MaterialTheme.typography.bodySmall, color = NxPalette.Danger)
-                            ChannelState.UNPAIRED -> Text(locale.str(R.string.lib_apk_channel_unpaired),
+                            ChannelState.UNPAIRED -> Text(locale.str(if (shizuku) R.string.lib_apk_channel_shizuku_unpaired
+                                                                     else R.string.lib_apk_channel_unpaired),
                                 style = MaterialTheme.typography.bodySmall, color = NxPalette.Danger)
                             ChannelState.READY -> Text(locale.str(R.string.lib_apk_channel_ready),
                                 style = MaterialTheme.typography.bodySmall, color = NxPalette.Ready)
@@ -1120,44 +1256,44 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                     }
                     QuietButton(locale.str(R.string.lib_apk_refresh), onClick = { apkProbe++ })
                 }
-                if (apkChannel == ChannelState.UNPAIRED) when (val st = AdbPairing.state) {
-                    is AdbPairing.State.Waiting, is AdbPairing.State.Failed -> {
-                        if (st is AdbPairing.State.Failed) {
-                            Text(st.message, style = MaterialTheme.typography.bodySmall, color = NxPalette.Danger)
-                        }
-                        val port = (st as? AdbPairing.State.Waiting)?.pairPort
-                        Text(locale.str(if (port != null) R.string.phantom_waiting_port else R.string.phantom_waiting, port ?: 0),
-                             style = MaterialTheme.typography.bodySmall,
-                             color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        if (!remember { AdbPairing.prepareNotifications(context) }) {
-                            Text(locale.str(R.string.phantom_notifications_off),
-                                 style = MaterialTheme.typography.bodySmall, color = NxPalette.Danger)
-                        }
-                        // 手输（分屏或通知没开时）：跟通知是同一次配对
-                        var code by remember { mutableStateOf("") }
-                        var portText by remember { mutableStateOf("") }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            OutlinedTextField(code, { code = it.filter(Char::isDigit).take(6) }, Modifier.weight(1f),
-                                singleLine = true, label = { Text(locale.str(R.string.phantom_code_label)) })
-                            OutlinedTextField(portText, { portText = it.filter(Char::isDigit).take(5) }, Modifier.weight(1f),
-                                singleLine = true, label = { Text(locale.str(R.string.phantom_port_label)) })
-                        }
-                        TextButton(onClick = { AdbPairing.submit(context, code, portText.toIntOrNull()) },
-                                   enabled = code.length == 6) {
-                            Text(locale.str(R.string.phantom_pair_button))
-                        }
-                    }
-                    else -> {}
+                // 通道切换：装着 Shizuku 才有另一条路；在用的不摆自己的按钮
+                if (apkUsing != null && (shizuku || shizukuThere)) {
+                    QuietButton(locale.str(if (shizuku) R.string.lib_apk_use_wireless
+                                           else R.string.lib_apk_use_shizuku),
+                        onClick = { switchChannel(if (shizuku) ExportChannel.ADB else ExportChannel.SHIZUKU) })
+                }
+                // 重新配对只弹收码通知（码输进通知里）：这里不再摆手输表单，只提醒通知权限
+                if (AdbPairing.state is AdbPairing.State.Waiting &&
+                    !remember { AdbPairing.prepareNotifications(context) }) {
+                    Text(locale.str(R.string.phantom_notifications_off),
+                         style = MaterialTheme.typography.bodySmall, color = NxPalette.Danger)
                 }
             },
             buttons = {
-                when (apkChannel) {
-                    null -> CapsuleButton(locale.str(R.string.lib_apk_check_channel), onClick = {}, enabled = false)
-                    ChannelState.OFF -> CapsuleButton(locale.str(R.string.lib_apk_open_wireless),
-                        onClick = { AdbPairing.openDeveloperOptions(context) })
-                    ChannelState.UNPAIRED -> CapsuleButton(locale.str(R.string.lib_apk_pair_first),
-                        onClick = { startPairing() })
-                    else -> CapsuleButton(locale.str(R.string.lib_apk_next), onClick = { apkStep = 1 })
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    // 重新配对：弹收码通知，同时跳到无线调试页去拿码（Shizuku 通道没有配对这回事）
+                    if (!shizuku) {
+                        QuietButton(locale.str(R.string.lib_apk_repair), onClick = { startPairing() },
+                            enabled = AdbPairing.state !is AdbPairing.State.Working)
+                    }
+                    when (apkChannel) {
+                        null -> CapsuleButton(locale.str(R.string.lib_apk_check_channel), onClick = {}, enabled = false)
+                        ChannelState.OFF -> if (shizuku) {
+                            CapsuleButton(locale.str(R.string.lib_apk_open_shizuku),
+                                onClick = { ShizukuChannel.openManager(context) })
+                        } else {
+                            CapsuleButton(locale.str(R.string.lib_apk_open_wireless),
+                                onClick = { AdbPairing.openDeveloperOptions(context) })
+                        }
+                        ChannelState.UNPAIRED -> if (shizuku) {
+                            CapsuleButton(locale.str(R.string.lib_apk_grant),
+                                onClick = { ShizukuChannel.requestPermission() })
+                        } else {
+                            CapsuleButton(locale.str(R.string.lib_apk_pair_first),
+                                onClick = { startPairing() })
+                        }
+                        else -> CapsuleButton(locale.str(R.string.lib_apk_next), onClick = { apkStep = 1 })
+                    }
                 }
             },
         )
@@ -1218,6 +1354,17 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
 
     // 导出之后：装上了没有、数据到了没有（两件事各自能成，各自能败）
     exportState.result?.let { r ->
+        // 跨通道重试：另一条通道就绪时才摆这个按钮——没就绪就按原来的失败路走，不硬切
+        var retryChannel by remember { mutableStateOf<ExportChannel?>(null) }
+        LaunchedEffect(r) {
+            val using = withContext(Dispatchers.IO) { exportService.usingChannel() }
+            val other = if (using == ExportChannel.SHIZUKU) ExportChannel.ADB else ExportChannel.SHIZUKU
+            val ready = withContext(Dispatchers.IO) {
+                if (other == ExportChannel.SHIZUKU) ShizukuChannel.state(context) == ChannelState.READY
+                else AdbChannels.state(context) == ChannelState.READY
+            }
+            retryChannel = if (ready) other else null
+        }
         AlertDialog(
             onDismissRequest = { if (!exportState.running) exportState.clear() },
             title = { Text(locale.str(when {
@@ -1244,17 +1391,32 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                 }
             },
             confirmButton = {
-                when {
-                    r.ok -> TextButton(onClick = { exportState.clear() }) {
-                        Text(locale.str(R.string.common_ok))
-                    }
-                    r.failure == "move_failed" ->
-                        TextButton(onClick = { moveAgain() }, enabled = !exportState.running) {
-                            Text(locale.str(R.string.lib_apk_move_again))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    // 另一条通道就绪：切过去重跑刚才失败的那一步。安装失败重跑整个导出——装到一半的 APK
+                    // 是临时文件，失败后已被删，没有单独重装的入口；搬数据失败只重搬数据
+                    val retry = retryChannel
+                    if (!r.ok && (r.failure == "install_failed" || r.failure == "move_failed") && retry != null) {
+                        TextButton(onClick = {
+                            switchChannel(retry)
+                            if (r.failure == "move_failed") moveAgain()
+                            else { exportState.clear(); doExportApk() }
+                        }, enabled = !exportState.running) {
+                            Text(locale.str(if (retry == ExportChannel.SHIZUKU) R.string.lib_apk_retry_via_shizuku
+                                          else R.string.lib_apk_retry_via_wireless))
                         }
-                    else -> TextButton(onClick = { exportState.clear() }) {
-                        // 安装失败：没有「搬数据」可给（游戏没装上），关掉就好
-                        Text(locale.str(R.string.lib_apk_close))
+                    }
+                    when {
+                        r.ok -> TextButton(onClick = { exportState.clear() }) {
+                            Text(locale.str(R.string.common_ok))
+                        }
+                        r.failure == "move_failed" ->
+                            TextButton(onClick = { moveAgain() }, enabled = !exportState.running) {
+                                Text(locale.str(R.string.lib_apk_move_again))
+                            }
+                        else -> TextButton(onClick = { exportState.clear() }) {
+                            // 安装失败：没有「搬数据」可给（游戏没装上），关掉就好
+                            Text(locale.str(R.string.lib_apk_close))
+                        }
                     }
                 }
             },
@@ -1367,11 +1529,15 @@ private fun RunOptions(
     installed: List<Driver>,
     options: RunOptionsSnapshot?,
     failure: Throwable?,
+    fpsTarget: Int,
     onSelectLanguage: (String?) -> Unit,
     onSelectDriver: (String?) -> Unit,
+    onSelectFpsTarget: (Int) -> Unit,
     onSelectReplay: (EnvSwitchChoice) -> Unit,
     onSelectMenuButton: (EnvSwitchChoice) -> Unit,
     onSelectMovieFast: (EnvSwitchChoice) -> Unit,
+    externalDisplay: Boolean,
+    onSelectExternalDisplay: (Boolean) -> Unit,
 ) {
     val systemDriver = stringResource(R.string.driver_system_default)
     val follow = stringResource(R.string.lib_replay_follow)
@@ -1400,6 +1566,12 @@ private fun RunOptions(
             // (an absent row is where the default driver goes)
             onSelect = { value -> onSelectDriver(value) }, fallback = systemDriver,
             hint = stringResource(R.string.driver_pick_hint))
+        // 帧率限制：写数据包 settings.txt 的 fps_target=，下次启动生效。只有部分游戏支持（描述里说明）
+        PickRow(stringResource(R.string.lib_fps_target),
+            listOf("0" to stringResource(R.string.lib_fps_target_game), "60" to "60", "30" to "30"),
+            fpsTarget.toString(),
+            onSelect = { onSelectFpsTarget(it.toIntOrNull() ?: 0) }, fallback = stringResource(R.string.lib_fps_target_game),
+            hint = stringResource(R.string.lib_fps_target_hint))
         PickRow(stringResource(R.string.lib_mt_replay), switchChoices, valueOf(options.replay),
             onSelect = { onSelectReplay(choiceOf(it)) }, fallback = follow,
             hint = stringResource(R.string.lib_mt_replay_hint))
@@ -1409,6 +1581,11 @@ private fun RunOptions(
         PickRow(stringResource(R.string.lib_movie_fast), switchChoices, valueOf(options.movieFast),
             onSelect = { onSelectMovieFast(choiceOf(it)) }, fallback = follow,
             hint = stringResource(R.string.lib_movie_fast_hint))
+        // 外接屏：两态开关（它没有档案值可跟随）。开了之后游戏画上插着的显示器，本机变手柄；
+        // 旧运行库的游戏要先「重新构建」一次（游戏页），运行库不支持时开了也只是不开。
+        SwitchRow(stringResource(R.string.drawer_external_display), externalDisplay,
+            note = stringResource(R.string.lib_external_display_hint),
+            onChange = onSelectExternalDisplay)
     } else {
         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
     }

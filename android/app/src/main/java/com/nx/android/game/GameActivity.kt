@@ -254,7 +254,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         forceRebuild = intent.getBooleanExtra(EXTRA_REBUILD, false)
         immersive()
         drawOverCutout()
-        if (hostRunning) { installGameUi(); return }   // a recreation (the system rebuilt the activity): the running game takes the new window in surfaceCreated
+        if (hostRunning) { installGameUi(); setupExternalDisplay(); return }   // a recreation (the system rebuilt the activity): the running game takes the new window in surfaceCreated
         // 没带包的一条（resume 的自愈）：这个进程里没有正在跑的游戏，也没有准备在进行——
         // 它是「从不杀」模型下的清道夫，把幽灵进程收掉。
         if (packPath.isNullOrEmpty()) {
@@ -487,6 +487,8 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         // the default driver: a game whose driver was never picked runs on the app's built-in one (the row goes
         // into the pack's env.txt, which the host reads). A driver the player picked is left alone.
         applyDefaultDriver(File(pack))
+        // 外接屏：宿主能接第二个窗口吗（老包没有那个能力位，这个模式对它没有意义）
+        setupExternalDisplay()
     }
 
     /** 游戏的视图树：SurfaceView + 助手层（准备完成才建——见类注释） */
@@ -495,6 +497,9 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         val surface = SurfaceView(this)
         surface.holder.addCallback(this)
         frame.addView(surface, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        // 外接屏接管时盖住手机上的那块画面（宿主不再往它画，留在那里的是旧的一帧）
+        screenBlank = View(this).apply { setBackgroundColor(android.graphics.Color.BLACK); visibility = View.GONE }
+        frame.addView(screenBlank, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         // the assistant's layer: a ComposeView over the game's surface (the badge and the drawer; the game
         // keeps running under it — the assistant watches a running game, so nothing here holds the clock)
         val compose = ComposeView(this)
@@ -508,8 +513,77 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         gameUiReady = true
     }
 
-    /** 助手的层：左缘的徽标、右缘滑出的抽屉，与宿主菜单叫出来的声音输出对话框 */
-    @Composable
+    // ---- 外接屏：游戏到大屏上，手机当手柄 ----
+
+    private var externalDisplay: ExternalDisplay? = null
+    private var externalOn by mutableStateOf(false)          // 玩家开了这个模式吗
+    private var externalSupported by mutableStateOf(false)   // 这个包的运行库能接第二个窗口吗
+    private lateinit var screenBlank: View                  // 外接屏接管时盖住手机上的旧画面
+
+    /**
+     * 外接屏：这个游戏的包开了这个模式（包的 env.txt 里 NX2A_EXTERNAL_DISPLAY=1）且运行库有这个能力
+     * （frontCaps 探测，旧运行库没有该符号——runCatching 探到 0 就当作不支持）才开。外接屏对象一直建着，
+     * 抽屉里的开关随时能即时开/关；开关按游戏记在包的 env.txt 里，行缺失 = 关。
+     * Presentation 属于这个 Activity，页面被系统重建时这里会再走一遍，新实例把外接屏接回来。
+     * 注意：合回主树时游戏页里还没有接这个开关的抽屉（arm 的抽屉只有助手），所以 setExternal 目前没有
+     * 界面调用方——详情页的每游戏开关（启动时读）是活的路，游戏内即时开关等抽屉接上后再走这条。
+     */
+    private fun setupExternalDisplay() {
+        if (externalDisplay != null || packPath.isNullOrEmpty()) return
+        externalSupported = runCatching { Native.frontCaps() }.getOrDefault(0) and Native.FRONT_CAPS_EXTERNAL != 0
+        externalDisplay = ExternalDisplay(this, object : ExternalDisplay.Listener {
+            override fun surfaceChanged(surface: Surface, width: Int, height: Int) {
+                runCatching { Native.externalSurface(surface) }   // 游戏画到那块屏上
+                setScreenBlank(true)                            // 手机上的旧画面盖住
+            }
+            override fun surfaceLost() {
+                runCatching { Native.externalSurface(null) }      // 屏没了：游戏回到手机
+                setScreenBlank(false)
+            }
+        })
+        // 每游戏单独设：包的 env.txt 里 NX2A_EXTERNAL_DISPLAY=1 才开，行缺失 = 关；
+        // 外接屏对象一直建着：抽屉里的开关随时能即时开/关（setExternal），不只靠启动时这一读。
+        externalOn = PackEnvStore.externalDisplay(File(packPath!!))
+        if (externalOn && externalSupported) startExternal()
+    }
+
+    /** 开始找外接屏：找到了就把它的画面交给宿主（游戏就到大屏上去了，手机剩下手柄） */
+    private fun startExternal() {
+        externalDisplay?.start()
+    }
+
+    /** 不找外接屏了：宿主把游戏放回手机自己的画面 */
+    private fun stopExternal() {
+        externalDisplay?.stop()
+    }
+
+    /** 外接屏现在接上了吗（问系统，实时：插上拔下都要看得见） */
+    private fun externalScreenAttached(): Boolean = externalDisplay?.available() == true
+
+    /**
+     * 外接屏接管了游戏：手机上那块画面是旧的（宿主不再往它画），盖住它——
+     * 手机上只剩手柄，玩家不会以为游戏还在手机上。
+     */
+    private fun setScreenBlank(on: Boolean) {
+        if (::screenBlank.isInitialized) screenBlank.visibility = if (on) View.VISIBLE else View.GONE
+    }
+
+    /** 抽屉的开关：外接屏模式（即时生效：插上屏就切过去，拔掉就切回来）。开关按游戏记：写进包的 env.txt
+     * （NX2A_EXTERNAL_DISPLAY=1），下次启动照旧；全局偏好不再写也不再读。 */
+    private fun setExternal(on: Boolean) {
+        externalOn = on
+        packPath?.let { path ->
+            val pack = File(path)
+            val (lang, drv) = PackEnvStore.current(pack)
+            lifecycleScope.launch(Dispatchers.IO) {
+                PackEnvStore.set(pack, lang, drv, PackEnvStore.mtReplay(pack),
+                    PackEnvStore.menuButton(pack), PackEnvStore.movieFast(pack), on)
+            }
+        }
+        if (on) startExternal() else stopExternal()
+    }
+
+    /** 助手的层：左缘的徽标、右缘滑出的抽屉，与宿主菜单叫出来的声音输出对话框 */    @Composable
     private fun GameOverlayRoot() {
         Box(Modifier.fillMaxSize()) {
             // 助手的徽标：左边缘垂直居中的一条小把手，点它就滑出助手抽屉（抽屉仍从右缘滑出）。
@@ -623,6 +697,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     override fun onDestroy() {
         // 这一局没了：助手看到的页面状态回到主界面那一页
         pageState.setGame(null)
+        externalDisplay?.stop()   // 外接屏：把它收起来，宿主那边也放回手机
         super.onDestroy()
     }
 
