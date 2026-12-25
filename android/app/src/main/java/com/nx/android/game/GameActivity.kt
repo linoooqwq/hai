@@ -34,11 +34,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -76,8 +79,10 @@ import com.nx.android.core.ui.theme.NxPalette
 import com.nx.android.core.ui.theme.NxTheme
 import com.nx.android.data.AppLocale
 import com.nx.android.data.AppLog
+import com.nx.android.data.Configs
 import com.nx.android.data.GameLog
 import com.nx.android.data.Gamespec
+import com.nx.android.data.ModStore
 import com.nx.android.data.MotionSettings
 import com.nx.android.data.PrefsStore
 import com.nx.android.data.RateSettings
@@ -88,6 +93,7 @@ import com.nx.android.data.drivers.Drivers
 import com.nx.android.data.hasGyroscope
 import com.nx.android.data.library.LibraryFileScanner
 import com.nx.android.data.playback.PackEnvStore
+import com.nx.android.domain.PortablePack
 import com.nx.android.domain.RuntimeBuildMarker
 import com.nx.android.game.GameActivity.Companion.prepareScope
 import com.nx.android.game.overlay.audioOutputDevices
@@ -123,7 +129,7 @@ internal enum class PreparePhase { IDLE, RUNNING, READY, FAILED }
  * ([System.load]), put the SurfaceView in (its surfaceCreated must not fire before the host is in) and
  * start it ([Native.start]).
  *
- * 游戏内的一切界面都归宿主核心画（虚拟手柄、四页签菜单、计数器、布局编辑器、存档选择器——上游的那套）；
+ * 游戏内的一切界面都归宿主核心画（虚拟手柄、四页签菜单、计数器、布局编辑器、存档选择器）；
  * App 在游戏画面上只画助手（左缘的徽标、右缘滑出的抽屉，游戏照常跑）。宿主菜单的「声音输出」回调游戏页的
  * [openAudioMenu]，弹 App 自己的选设备对话框。宿主结束进程就是游戏结束（一个进程一个进程一把钥匙——
  * 一个进程一个游戏），[endProcess] 是主动版。起来了的宿主不能在同进程再起一次，重建出来的活动只把
@@ -137,6 +143,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         const val EXTRA_TITLE_ID = "title_id"  // keeps the saves, the temp and the log apart per game
         const val EXTRA_NAME = "name"
         const val EXTRA_REBUILD = "rebuild"    // the runtime is rebuilt first, whatever it looks like now
+        const val EXTRA_CONFIG = "config"      // which build core the rebuild compiles with (a configs/ folder; absent = the pack's own record)
 
         /** a start already happened in this process: a recreated activity takes the running game's window over */
         @Volatile var hostRunning = false
@@ -179,6 +186,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     private var packName: String = ""
     /** 这次进来是要重建运行库的（游戏闪退后玩家点的「重新构建」）：目录里那份对不上也不将就，重编一次 */
     private var forceRebuild = false
+    private var configChoice = ""   // 这次重建点名要用的构建核心（"" = 沿用包记录）
 
     /** 玩家在处理哪一局：助手据此知道这局是哪一局、运行参数是什么 */
     private fun gamePageState(): PageState {
@@ -252,6 +260,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         packTitleId = intent.getStringExtra(EXTRA_TITLE_ID)?.ifEmpty { null }
         packName = intent.getStringExtra(EXTRA_NAME) ?: ""
         forceRebuild = intent.getBooleanExtra(EXTRA_REBUILD, false)
+        configChoice = intent.getStringExtra(EXTRA_CONFIG).orEmpty()
         immersive()
         drawOverCutout()
         if (hostRunning) { installGameUi(); setupExternalDisplay(); return }   // a recreation (the system rebuilt the activity): the running game takes the new window in surfaceCreated
@@ -425,6 +434,24 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
      * 它属于这个游戏，游戏详情页的日志包会把它一起带走。
      */
     private suspend fun rebuild(pack: File): PrepareOutcome? {
+        // 自动重建（没点名配置）沿用包记录：记录的配置已被删除时不能跟着启动失败——
+        // 显式回落 main，并在这一局的档案里留一句（为什么这局用了 main）
+        var effectiveConfig = configChoice
+        if (effectiveConfig.isBlank()) {
+            val built = Configs.builtFrom(pack)
+            if (built.kind == "config" && built.folder.isNotEmpty() &&
+                !File(paths.configs, built.folder).isDirectory
+            ) {
+                effectiveConfig = "main"
+                Gamespec.appendEvent(
+                    paths.nxHome,
+                    packTitleId.orEmpty(),
+                    Gamespec.REBUILD,
+                    "recorded build core is gone, falling back to main: ${built.folder}",
+                    config = "main",
+                )
+            }
+        }
         val writer = try {
             val log = File(pack, GameLog.REBUILD_FILE)
             log.writeText("")
@@ -432,7 +459,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         } catch (e: Exception) {
             null
         }
-        val result = compiler.rebuild(pack.absolutePath) { line ->
+        val result = compiler.rebuild(pack.absolutePath, config = effectiveConfig) { line ->
             prepareStep = line
             try {
                 writer?.write(line + "\n")
@@ -447,6 +474,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
             packTitleId.orEmpty(),
             Gamespec.REBUILD,
             if (result.success) "runtime rebuild done" else "runtime rebuild failed: ${result.reason}",
+            config = packPath?.let { PortablePack.configOf(File(it)) }.orEmpty(),
         )
         if (!result.success) return PrepareOutcome(reason = result.reason)
         return null
@@ -473,12 +501,25 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         installGameUi()
         val pack = packPath ?: return endProcess()
         val titleId = packTitleId
+        // 模组：玩家在这个游戏上选中的 RomFS 模组，经 DM_ROMFS_OVERLAY 交给宿主（启动 env 行先进、
+        // 包 env.txt 的行后读且赢——jni_android.c 的顺序如此——所以包自带 overlay 的包明确不套）。
+        // 只认 RomFS 文件替换：改选后重启游戏才生效，这些都写进 AppLog 留证据。
+        val overlay = titleId?.takeIf { it.isNotBlank() }?.let { tid ->
+            ModStore(PrefsStore(this), tid, paths.mods).launchOverlay(File(pack, "env.txt"))
+        }
+        when {
+            overlay == null || overlay.reason == "off" -> {}
+            overlay.ok -> AppLog.line("[mod] overlay ${overlay.romfs?.absolutePath}")
+            overlay.reason == "conflict" -> AppLog.line("[RED] [mod] the pack already sets DM_ROMFS_OVERLAY; the selected mod is not applied")
+            else -> AppLog.line("[RED] [mod] the selected mod is gone; not applied")
+        }
         // 玩家在详情页预设的运行参数，经环境行进宿主：帧率档位（DM_FPS_PIN，0/未设 = 跟随游戏）、
         // 体感的两行（开不开、保留甩动方向）。这些是启动时读的默认值——游戏内不再改它们。
         val rate = RateSettings(PrefsStore(this), titleId.orEmpty()).load()
         val motion = MotionSettings(PrefsStore(this), titleId.orEmpty()).load(hasGyroscope(this))
         val env = (rate?.takeIf { it.fps != 0 }?.let { arrayOf("DM_FPS_PIN=${it.fps}") } ?: emptyArray()) +
-            motion.envLines()
+            motion.envLines() +
+            (overlay?.romfs?.let { arrayOf("DM_ROMFS_OVERLAY=${it.absolutePath}") } ?: emptyArray())
         if (!Native.start(pack, filesDir.path, titleId, resources.displayMetrics.densityDpi, env, this)) {
             endProcess()   // the save import asked to end: it happens at the next start
             return
@@ -523,10 +564,9 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     /**
      * 外接屏：这个游戏的包开了这个模式（包的 env.txt 里 NX2A_EXTERNAL_DISPLAY=1）且运行库有这个能力
      * （frontCaps 探测，旧运行库没有该符号——runCatching 探到 0 就当作不支持）才开。外接屏对象一直建着，
-     * 抽屉里的开关随时能即时开/关；开关按游戏记在包的 env.txt 里，行缺失 = 关。
+     * 游戏内的即时开关在画面层（GameOverlayRoot 的外接屏行，只在运行库支持时出现），点一下就走
+     * setExternal；详情页的每游戏开关（启动时读）是另一条活的路。
      * Presentation 属于这个 Activity，页面被系统重建时这里会再走一遍，新实例把外接屏接回来。
-     * 注意：合回主树时游戏页里还没有接这个开关的抽屉（arm 的抽屉只有助手），所以 setExternal 目前没有
-     * 界面调用方——详情页的每游戏开关（启动时读）是活的路，游戏内即时开关等抽屉接上后再走这条。
      */
     private fun setupExternalDisplay() {
         if (externalDisplay != null || packPath.isNullOrEmpty()) return
@@ -593,6 +633,21 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                     onClick = { openAgentDrawer() },
                     modifier = Modifier.align(Alignment.CenterStart),
                 )
+            }
+            // 外接屏的游戏内开关：合并前 android 的游戏抽屉里有这行；arm 的抽屉只有助手，
+            // 所以开关放在画面层——只有运行库支持外接屏时才出现，点一下即时开/关（setExternal）。
+            if (externalSupported) {
+                Row(
+                    Modifier.align(Alignment.TopEnd).padding(12.dp)
+                        .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(stringResource(R.string.drawer_external_display), color = Color.White,
+                         style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.width(8.dp))
+                    Switch(checked = externalOn, onCheckedChange = { setExternal(it) })
+                }
             }
             // 助手的侧抽屉：从右边滑出来的那张（与首页同一套），开着的时候游戏照常跑着
             // 第一次打开之前不组合它：徽标点开之后它才进组合，然后就一直留着

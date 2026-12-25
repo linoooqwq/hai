@@ -4,6 +4,8 @@
 #   build.py --game <title ID> [--ndk <NDK dir>] [--out <dir>] [--jobs N] [--exe] [--lib] [--only-compile] [--release]
 # --release: no debug information, the library stripped, DM_RELEASE defined (the app ignores DM_CTL), outputs in dm/android/out/<title ID>-release.
 # Outputs in <out> (default dm/android/out/<title ID>): dmhost (an executable for adb shell runs: headless, no window) and libdmhost.so (the app's NativeActivity).
+# The front end depends on the shape: --play (the app's :play process) and --exe link the player's front, --lib links the upstream's APK front
+# (a standalone APK: a NativeActivity of its own). One front per build, never both.
 # Objects are rebuilt when a source or a header it includes changed (clang -MMD dependency files).
 import argparse, concurrent.futures as cf, os, platform, re, subprocess, sys
 from pathlib import Path
@@ -22,12 +24,17 @@ ap.add_argument('--only-compile', action='store_true', help='compile every sourc
 ap.add_argument('--keep-going', action='store_true')
 ap.add_argument('-O', default='2')
 ap.add_argument('--gfx', default='vk', choices=('vk', 'null'), help='graphics backend: Vulkan or the null device')
+ap.add_argument('--os', default='android', choices=('android', 'linux'), help='target system: Android (the NDK\'s bionic) or Linux (this machine\'s own compiler and libc: the launcher\'s ELF, dm/linux/\'s front)')
 ap.add_argument('--release', action='store_true', help='a build to keep installed: no debug information, stripped, no DM_CTL')
 ap.add_argument('--adrenotools', action='store_true', help='also libadrenotools.so and its hooks (third_party/libadrenotools), which the APK carries with a custom Vulkan driver')
 a = ap.parse_args()
 if not (a.exe or a.lib or a.play): a.exe = a.lib = True
 
 import platform as _pf, shutil as _sh, stat as _st0
+
+DM_LINUX = a.os == 'linux'   # DM_TARGET=apple（环境变量）：宿主 TLS 走 apple 模式（loader.c 的 DM_TSD_APPLE define）
+DM_TSD_APPLE = DM_LINUX and os.environ.get('DM_TARGET') == 'apple'
+DM_TSD_LINUX = DM_LINUX and os.environ.get('DM_TARGET') == 'linux'   # the launcher's ELF: cross-built with this machine's clang and a Debian arm64 sysroot, no NDK anywhere
 
 def host_dir(base, tool):
     """The NDK's host folder for a tool under base. On arm64 Linux the NDK ships x86-64 host tools only, so a folder named linux-aarch64 with an arm64 build of the tool beside the NDK's sysroot
@@ -43,7 +50,50 @@ host = host_dir('toolchains/llvm/prebuilt', 'bin/clang')
 NX2A_ARM_HOST = sys.platform.startswith('linux') and _pf.machine().lower() in ('aarch64', 'arm64')
 bin_ = Path(a.ndk) / 'toolchains/llvm/prebuilt' / host / 'bin'
 CC = str(bin_ / ('clang.exe' if os.name == 'nt' else 'clang'))
-if NX2A_ARM_HOST:
+tc = ''          # the --with-toolchain package, if any (the launcher's line only; Android never sets it)
+_glibc = None    # the package's glibc prefix, if any
+if DM_LINUX:
+    # The Linux build runs on the machine that hosts the game (the launcher's line): the
+    # fat package's own compiler first (NX2A_TOOLCHAIN: the phone payload's clang plus a
+    # glibc prefix -- headers, crt, builtins -- from one distro suite), and the machine's
+    # clang or gcc only in a checkout that has no package, targeting its own aarch64
+    # Linux. No NDK anywhere.
+    #
+    # The package's clang is preferred even over a system compiler: it is the compiler this
+    # line is built and tested with, and it is the one a machine without a clang needs. A
+    # checkout with no package falls back to the machine's own clang, then gcc.
+    tc = os.environ.get('NX2A_TOOLCHAIN', '')
+    _pkg_clang = Path(tc) / 'clang/bin/clang' if tc else None
+    if _pkg_clang and _pkg_clang.is_file():
+        _cc = str(_pkg_clang)
+    else:
+        _cc = _sh.which('clang') or _sh.which('gcc')
+    if not _cc:
+        sys.exit('linux build: no clang or gcc on PATH (a --with-toolchain package brings one)')
+    CC, bin_ = _cc, Path(_cc).parent
+    _pkg_cc = _pkg_clang is not None and Path(CC) == _pkg_clang
+    CC_EXTRA = []
+    _glibc = Path(tc) / 'glibc' if tc else None
+    if _pkg_cc and _glibc:
+        # The package's clang keeps its builtin headers (stddef.h and friends) inside the
+        # glibc prefix rather than beside the binary, so without the resource dir it fails
+        # on the first include. -resource-dir is clang's own flag, so it only ever goes to
+        # clang: gcc rejects it outright.
+        _res = sorted(_glibc.glob('usr/lib/llvm-*/lib/clang/*'))
+        if _res: CC_EXTRA.append(f'-resource-dir={_res[-1]}')
+    if _glibc and (_glibc / 'usr/include/stdio.h').is_file():
+        # The prefix is one distro suite's libc, not necessarily this machine's, and the host
+        # it links runs here: a dmhost bound to a newer glibc asks this machine for symbol
+        # versions it may not have. So link against the machine's own headers and crt when it
+        # has them -- the compiler itself says where its crt is -- and keep the prefix for a
+        # machine that has nothing to link against.
+        _crt = subprocess.run([CC, '-print-file-name=crtbegin.o'],
+                              capture_output=True, text=True).stdout.strip()
+        if not (Path('/usr/include/stdio.h').is_file() and _crt and Path(_crt).is_file()):
+            CC_EXTRA.append(f'--sysroot={_glibc}')
+    if tc:
+        os.environ['LD_LIBRARY_PATH'] = str(Path(tc) / 'lib') + os.pathsep + os.environ.get('LD_LIBRARY_PATH', '')
+elif NX2A_ARM_HOST:
     _sysroot = next(Path(a.ndk).glob('toolchains/llvm/prebuilt/*/sysroot'), None)
     _res = next(iter(sorted(Path(a.ndk).glob('toolchains/llvm/prebuilt/*/lib/clang/*'))), None)   # the NDK's resource dir: the builtin headers and the compiler-rt
     _sys_clang = _sh.which('clang')
@@ -55,7 +105,9 @@ if NX2A_ARM_HOST:
     CC_EXTRA = [f'--sysroot={_sysroot}', f'-resource-dir={_res}', '-rtlib=compiler-rt']
 else:
     CC_EXTRA = []
-TARGET = f'--target=aarch64-linux-android{a.api}'
+# The target as flags (a list, since gcc targets the machine it runs on and takes no --target)
+TARGET = (['--target=aarch64-linux-gnu'] if Path(CC).name.startswith('clang') else []) if DM_LINUX \
+    else [f'--target=aarch64-linux-android{a.api}']
 out = Path(a.out) if a.out else DM / 'android/out' / (a.game + ('-release' if a.release else ''))
 DBG = [] if a.release else ['-g']
 obj = out / 'obj'; gen = out / 'gen'; obj.mkdir(parents=True, exist_ok=True); (gen / a.game).mkdir(parents=True, exist_ok=True)
@@ -74,9 +126,9 @@ _settings_names()
 
 # the backend's own small shaders (dm/android/shaders): compiled with the NDK's glslc, embedded as gen/<name>_<stage>.spv.h
 GLSLC = Path(a.ndk) / 'shader-tools' / host_dir('shader-tools', 'glslc') / ('glslc.exe' if os.name == 'nt' else 'glslc')
-if NX2A_ARM_HOST and host_dir('shader-tools', 'glslc') != 'linux-aarch64':   # the NDK's shader-tools are host binaries for x86-64: the phone's own glslc
-    _glslc = _sh.which('glslc')
-    if not _glslc: sys.exit('aarch64 host: glslc not found (install the shaderc tools, or put glslc on PATH)')
+if DM_LINUX or (NX2A_ARM_HOST and host_dir('shader-tools', 'glslc') != 'linux-aarch64'):   # no NDK (Linux), or the NDK's shader-tools are x86-64 host binaries: the system's glslc
+    _glslc = _sh.which('glslc') or (str(Path(tc) / 'bin/glslc') if tc and (Path(tc) / 'bin/glslc').is_file() else '')
+    if not _glslc: sys.exit('glslc not found (apt install glslc, or a --with-toolchain package)')
     GLSLC = Path(_glslc)
 # Only real shader stages: a LICENSE or README in the shaders dir is not a shader (the edge core
 # carries sgsr1.LICENSE there, and the old *.* glob fed it to glslc, which died on it at stage 7/8).
@@ -91,22 +143,86 @@ for sh in sorted(p for p in (DM / 'android/shaders').iterdir() if p.suffix in ('
     hdr.write_text(f'// generated from dm/android/shaders/{sh.name} by build.py (glslc)\nstatic const uint32_t {sh.stem}_{sh.suffix[1:]}_spv[] = {{{body}}};\n')
 
 def srcs(*globs): return [p for g in globs for p in sorted(DM.glob(g))]
-HOST = [p for p in srcs('host/*.c') if p.name not in ('hle_movie_avc.c',)]   # VideoToolbox: dm/android/movie_avc.c instead
+# VideoToolbox: dm/android/movie_avc.c instead (Apple only). The libc passthrough table is Apple
+# libc's too: on ELF its Mach-O section name ("__DATA,swhle") never matches the "swhle" lookup
+# darwin_compat.c makes, so its entries are dead weight -- and taking the address of sqrtf, acosf,
+# atan2f, asinf and log10f binds them to whichever glibc version the build machine has, which a
+# dmhost carried to another machine cannot satisfy.
+HOST_SKIP = ('hle_movie_avc.c',) + (('hle_table.c',) if DM_LINUX else ())
+HOST = [p for p in srcs('host/*.c') if p.name not in HOST_SKIP]
 GFX = srcs('gfx/*.c', 'gfx/nvn/*.c', 'gfx/tex/*.c')
-PORT = [p for p in srcs('android/compat/*.c', 'android/*.c') if not (p.name == 'gfx_null.c' and a.gfx != 'null') and not ((p.name.startswith('gfx_vk') or p.name == 'gl_android.c') and a.gfx != 'vk') and not p.name in ('jni_android.c', 'dm_framegen.c', 'vka_shim.c', 'front_android.c')]   # one graphics backend; GLES presents through Vulkan and is not part of a null NVN tool; jni_android.c goes into --play's link, dm_framegen.c + vka_shim.c into every target's (their list below); front_android.c is the standalone APK's front, linked per-target through FRONT (--play takes it too: the tree has no front_player.c, arm deleted it, so --lib's swap-in drops nothing)
+# One front (front_android.c: the upstream's, abstracted into a neutral core and an Android shell — a shell's
+FF_LIBS, FF_CFLAGS = [], []   # linux only, filled by port_files() when libavcodec is there: the movie decoder's libraries and headers
+# entry is what a NativeActivity APK runs; the app's :play process drives the core's plain-data inputs through
+# the adapter jni_android.c instead). frame generation and the player's own front are gone with this line's
+# convergence: the host has no lsfg/ or vka/ code, and front_player.c is deleted.
+def port_files():
+    if DM_LINUX:
+        # The Linux front (dm/linux/: the headless front, the audio and movie stand-ins),
+        # the portable compat shims (the Android audio stack's two files excluded), and the
+        # Android folder's platform-neutral pieces the core shares (the settings registry,
+        # the common gfx helpers, and the null device the tools build with).
+        out = list(srcs('linux/*.c'))
+        # The movie decoder: FFmpeg's software H.264 (linux/movie_ffmpeg.c) when this machine has libavcodec, the stand-in movie_null.c
+        # (every access unit dropped, no picture) otherwise. Which one went in is on record in the build's last line.
+        FF_LIBS.clear()
+        _ff = _sh.which('pkg-config') and subprocess.run(['pkg-config', '--exists', 'libavcodec'], capture_output=True).returncode == 0
+        # The two stand-ins are both in the glob: exactly one goes into the build
+        out = [x for x in out if x.name not in ('movie_null.c', 'movie_ffmpeg.c')]
+        out.append(DM / ('linux/movie_ffmpeg.c' if _ff else 'linux/movie_null.c'))
+        if _ff:
+            # Debian puts ffmpeg's headers in the multiarch include folder (/usr/include/<triplet>/libavcodec/), not /usr/include
+            FF_CFLAGS.extend(subprocess.run(['pkg-config', '--cflags', 'libavcodec', 'libavutil', 'libswscale'], capture_output=True, text=True).stdout.split())
+            FF_LIBS.extend(subprocess.run(['pkg-config', '--libs', 'libavcodec', 'libavutil', 'libswscale'], capture_output=True, text=True).stdout.split())
+            INC.extend(FF_CFLAGS)   # INC is a global from before; the compiles read it here
+            INC.append('-DHAVE_LIBAV=1')   # audio_null.c: the movie's AAC decoded by libavcodec too (same libs)
+        else:
+            print('[build] linux: no libavcodec via pkg-config: movie_null.c stands in for the movie decoder (no pictures)')
+        out += [p for p in srcs('android/compat/*.c')
+                if p.name not in ('audiotoolbox_aaudio.c', 'audioconverter_mediacodec.c')]
+        out += [DM / 'android/dm_settings.c', DM / 'android/gfx_common.c']
+        out += [DM / 'menu/dm_menu.c', DM / 'menu/dm_settings_store.c']   # the pause menu's shared functionality (hold/quit, the settings store); the ImGui UI module (dmui.c) stays in the tree, unused (its Turnip draw bug is unresolved)
+        if a.gfx == 'null': out.append(DM / 'android/gfx_null.c')
+        else: out += srcs('android/gfx_vk*.c')   # --gfx vk: the Vulkan backend the Android app runs (the NVN HLE's mtl_* interface), on SDL3's Wayland window
+        return out
+    # Android: one graphics backend; GLES presents through Vulkan and is not part of a null NVN tool;
+    # jni_android.c goes into --play's link, dm_framegen.c + vka_shim.c into every target's (their list below);
+    # front_android.c is the standalone APK's front, linked per-target through FRONT (--play takes it too:
+    # the tree has no front_player.c, arm deleted it, so --lib's swap-in drops nothing)
+    return [p for p in srcs('android/compat/*.c', 'android/*.c')
+            if not (p.name == 'gfx_null.c' and a.gfx != 'null')
+            and not ((p.name.startswith('gfx_vk') or p.name == 'gl_android.c') and a.gfx != 'vk')
+            and not p.name in ('jni_android.c', 'dm_framegen.c', 'vka_shim.c', 'front_android.c')]
 ASM = srcs('host/entry.S', 'gfx/nvn/nvn_entry.S', 'gfx/nvn/nvn_thunks.S')
 VPX = srcs('third_party/libvpx/**/*.c')
 ZSTD = srcs('third_party/zstd/zstddeclib.c')   # zstd's decompressor: the shader bundle's SPIR-V (gfx_vk_shader.c bundle_spv)
 MBEDTLS = srcs('third_party/mbedtls/library/*.c')   # vendored TLS for the host WebSocket client (REMOTE_LAN Phase 1)
 
 INC = ['-include', str(DM / 'android/compat/include/darwin_compat.h'), '-include', str(DM / 'android/dm_settings.h'), f'-I{DM / "android/compat/include"}', f'-I{DM / "host"}', f'-I{DM / "gfx/nvn"}', f'-I{DM / "gfx/tex"}', f'-I{DM / "gfx/nvn/include"}',
-       f'-I{DM / "gfx/nvn/include"}', f'-I{DM / "menu"}', f'-I{DM / "third_party/vulkan-headers/include"}', f'-I{gen / a.game}', f'-I{DM / "third_party/libvpx"}', f'-I{DM / "third_party/stb_vorbis"}', f'-I{DM / "third_party/zstd"}', f'-I{DM / "third_party/mbedtls/include"}', f'-I{DM / "third_party/mbedtls"}', f'-I{DM / "android"}']
-CFLAGS = [TARGET, f'-O{a.O}'] + DBG + ['-fPIC', '-fno-omit-frame-pointer', '-ffixed-x18', '-Wall', '-Wno-unused-function', '-Wno-unused-variable', '-Wno-unused-but-set-variable',
+       f'-I{DM / "gfx/nvn/include"}', f'-I{DM / "menu"}', f'-I{DM / "third_party/vulkan-headers/include"}', f'-I{gen / a.game}', '-I/usr/include/SDL3', f'-I{DM / "third_party/libvpx"}', f'-I{DM / "third_party/stb_vorbis"}', f'-I{DM / "third_party/zstd"}', f'-I{DM / "third_party/mbedtls/include"}', f'-I{DM / "third_party/mbedtls"}', f'-I{DM / "android"}']
+if DM_LINUX: INC.insert(0, f'-I{DM / "linux/include"}')   # the Linux stand-ins for the Android headers (linux/include/android): first, and for Linux builds only -- Android keeps its own
+_sdl_from_pkg = False
+if DM_LINUX:
+    # SDL3's headers: the machine's own first; a --with-toolchain package carries libsdl3-dev in its
+    # glibc prefix for a machine that has none (the DroidDeck rootfs has the runtime library, not the headers).
+    _sdl = Path('/usr/include/SDL3')
+    if not _sdl.is_dir() and _glibc is not None and (_glibc / 'usr/include/SDL3').is_dir():
+        _sdl = _glibc / 'usr/include/SDL3'; _sdl_from_pkg = True
+if DM_LINUX and _sdl.is_dir():
+    # SDL3's headers include each other as <SDL3/...>, which needs their parent folder on the search path; under the glibc sysroot the system's
+    # /usr/include is not (and must not be: another libc's headers). A folder holding SDL3 alone, linked to the system's or the package's
+    _sdl_inc = gen / 'sdl-inc'; _sdl_inc.mkdir(parents=True, exist_ok=True)
+    _sdl_link = _sdl_inc / 'SDL3'
+    if _sdl_link.is_symlink() and not _sdl_link.exists(): _sdl_link.unlink()   # a stale link from a build whose SDL3 source is gone
+    if not _sdl_link.exists(): os.symlink(_sdl, _sdl_link)
+    INC.insert(0, f'-I{_sdl_inc}')
+PORT = port_files()   # the front's sources: dm/linux/ on Linux, the Android port files otherwise (FF_CFLAGS join INC here, so they are in the flags stamp below)
+CFLAGS = TARGET + [f'-O{a.O}'] + DBG + ['-fPIC', '-fno-omit-frame-pointer', '-ffixed-x18', '-Wall', '-Wno-unused-function', '-Wno-unused-variable', '-Wno-unused-but-set-variable',
           '-Wno-format', '-Wno-deprecated-declarations', '-Wno-gnu-folding-constant', '-Werror=implicit-function-declaration', '-Werror=return-type',
-          '-Werror=incompatible-pointer-types', '-Werror=int-conversion', '-D_GNU_SOURCE', '-DDM_ANDROID=1', '-DMBEDTLS_CONFIG_FILE="mbedtls_nx2a.h"', '-fno-strict-aliasing', '-fvisibility=hidden'] + (['-DDM_RELEASE=1'] if a.release else []) + ([] if a.no_lsfg else ['-DNX_LSFG=1'])
-VPX_FLAGS = [TARGET, '-O2'] + DBG + ['-fPIC', f'-I{DM / "third_party/libvpx"}', f'-I{DM / "third_party/libvpx/config"}', '-w']
-ZSTD_FLAGS = [TARGET, '-O2'] + DBG + ['-fPIC', '-fvisibility=hidden', '-DZSTDLIB_VISIBLE=', '-DZSTDERRORLIB_VISIBLE=', '-w']   # its API stays inside libdmhost.so
-MBEDTLS_FLAGS = [TARGET, '-O2'] + DBG + ['-fPIC', '-fvisibility=hidden', f'-I{DM / "third_party/mbedtls/include"}', f'-I{DM / "third_party/mbedtls"}', '-DMBEDTLS_CONFIG_FILE="mbedtls_nx2a.h"', '-w']   # TLS client only, trimmed config (see mbedtls_nx2a.h)
+          '-Werror=incompatible-pointer-types', '-Werror=int-conversion', '-D_GNU_SOURCE', '-DDM_LINUX=1' if DM_LINUX else '-DDM_ANDROID=1', *(['-DDM_TSD_APPLE=1'] if DM_TSD_APPLE else []), *(['-DDM_TSD_LINUX=1'] if DM_TSD_LINUX else []), '-DMBEDTLS_CONFIG_FILE="mbedtls_nx2a.h"', '-fno-strict-aliasing', '-fvisibility=hidden'] + (['-DDM_RELEASE=1'] if a.release else []) + ([] if a.no_lsfg else ['-DNX_LSFG=1'])
+VPX_FLAGS = TARGET + ['-O2'] + DBG + ['-fPIC', f'-I{DM / "third_party/libvpx"}', f'-I{DM / "third_party/libvpx/config"}', '-w']
+ZSTD_FLAGS = TARGET + ['-O2'] + DBG + ['-fPIC', '-fvisibility=hidden', '-DZSTDLIB_VISIBLE=', '-DZSTDERRORLIB_VISIBLE=', '-w']   # its API stays inside libdmhost.so
+MBEDTLS_FLAGS = TARGET + ['-O2'] + DBG + ['-fPIC', '-fvisibility=hidden', f'-I{DM / "third_party/mbedtls/include"}', f'-I{DM / "third_party/mbedtls"}', '-DMBEDTLS_CONFIG_FILE="mbedtls_nx2a.h"', '-w']   # TLS client only, trimmed config (see mbedtls_nx2a.h)
 
 import hashlib, shutil
 _stamp = obj / 'flags.stamp'; _flags = hashlib.sha256(repr((CFLAGS, INC, VPX_FLAGS, ZSTD_FLAGS, MBEDTLS_FLAGS, CC)).encode()).hexdigest()
@@ -131,7 +247,7 @@ def compile_one(s):
         if not src.exists() or src.stat().st_mtime < s.stat().st_mtime:
             subprocess.run([sys.executable, str(DM / 'android/tools/darwin2elf.py'), str(s), str(src)], check=True)
     if not dep_stale(o, d, src): return s, o, 0, ''
-    flags = VPX_FLAGS if 'third_party/libvpx' in str(rel).replace(os.sep, '/') else ZSTD_FLAGS if 'third_party/zstd' in str(rel).replace(os.sep, '/') else MBEDTLS_FLAGS if 'third_party/mbedtls' in str(rel).replace(os.sep, '/') else [TARGET] + DBG if s.suffix == '.S' else CFLAGS + INC
+    flags = VPX_FLAGS if 'third_party/libvpx' in str(rel).replace(os.sep, '/') else ZSTD_FLAGS if 'third_party/zstd' in str(rel).replace(os.sep, '/') else MBEDTLS_FLAGS if 'third_party/mbedtls' in str(rel).replace(os.sep, '/') else TARGET + DBG if s.suffix == '.S' else CFLAGS + INC
     r = subprocess.run([CC] + CC_EXTRA + flags + ['-MMD', '-MF', str(d), '-c', str(src), '-o', str(o)], capture_output=True, text=True, errors='replace')
     return s, o, r.returncode, r.stderr
 
@@ -144,21 +260,37 @@ def build(files):
             elif err.strip() and '--verbose' in sys.argv: print(err, file=sys.stderr)
     return objs, failed
 
-# the frame generation travels with every target (the present calls it); its GPL chain only when built in. The null device has no present, so it takes neither
-all_files = HOST + GFX + PORT + ASM + ([] if a.gfx == 'null' else srcs('android/dm_framegen.c')) + (srcs('android/lsfg/*.c', 'android/vka_shim.c') if not a.no_lsfg else [])
+# the frame generation travels with every target (the present calls it); its GPL chain only when built in. The null device has no present, so it takes neither.
+# On Linux the Android frame-generation chain and the APK front stay out: the launcher's ELF runs the Linux front (dm/linux/) on SDL3.
+all_files = HOST + GFX + PORT + ASM + ([] if DM_LINUX or a.gfx == 'null' else srcs('android/dm_framegen.c')) + ([] if DM_LINUX or a.no_lsfg else srcs('android/lsfg/*.c', 'android/vka_shim.c'))
 PLAYS = srcs('android/jni_android.c')   # the player's JNI entry: compiled always (the errors surface here too), linked only for --play
 FRONT = srcs('android/front_android.c')   # the standalone APK's front (NativeActivity): compiled always, linked for --lib and --play (the --lib link drops front_player.c, whose symbols it replaces; --play has no front_player.c in this tree, so it takes this one)
 objs, failed = build(all_files)
-pobjs, pfailed = build(PLAYS)
-fobjs, ffailed = build(FRONT)
+if not DM_LINUX: pobjs, pfailed = build(PLAYS)   # jni_android.c: the app's adapter, Android only (the Linux link never takes it)
+else: pobjs, pfailed = [], []
+if not DM_LINUX: fobjs, ffailed = build(FRONT)   # front_android.c: the APK's front, Android only (the Linux link takes dm/linux/'s front instead)
+else: fobjs, ffailed = [], []
 vobjs, vfailed = build(VPX + ZSTD + MBEDTLS)
 failed += pfailed + ffailed + vfailed
 print(f'compiled {len(all_files) + len(PLAYS) + len(FRONT) + len(VPX) + len(ZSTD) + len(MBEDTLS)} sources, {len(failed)} failed' + (': ' + ', '.join(str(f.relative_to(DM)) for f in failed) if failed else ''))
 if failed and not a.keep_going: sys.exit(1)
 if a.only_compile: sys.exit(1 if failed else 0)
 
-LIBS = ['-landroid', '-llog', '-lvulkan', '-laaudio', '-lnativewindow', '-lmediandk', '-lz', '-lm', '-ldl']   # -lz: the gamepad theme's PNGs (overlay_theme.c)
-LDFLAGS = [TARGET, '-fuse-ld=lld', '-Wl,--error-limit=0', '-Wl,-z,max-page-size=16384', '-Wl,--build-id', '-Wl,-z,nostart-stop-gc']
+LIBS = (['-lz', '-lm', '-ldl', '-lpthread'] + (['-lvulkan'] if a.gfx == 'vk' else []) + (['-lSDL3'] if DM_LINUX else []) if DM_LINUX else
+        ['-landroid', '-llog', '-lvulkan', '-laaudio', '-lnativewindow', '-lmediandk', '-lz', '-lm', '-ldl'])   # -lz: the gamepad theme's PNGs (overlay_theme.c)
+LDFLAGS = TARGET + ['-Wl,-z,max-page-size=16384', '-Wl,--build-id']
+if not DM_LINUX: LDFLAGS += ['-fuse-ld=lld', '-Wl,--error-limit=0', '-Wl,-z,nostart-stop-gc']
+elif _sh.which('ld.lld'): LDFLAGS += ['-fuse-ld=lld']   # brew llvm's linker; the system's default when there is none
+if DM_LINUX: LDFLAGS += ['-L/usr/lib/aarch64-linux-gnu']   # 宿主 lib 目录：payload clang 驱动的搜索路径不含它（-lSDL3 等宿主库）
+if DM_LINUX and _sdl_from_pkg and not any(f.startswith('--sysroot=') for f in CC_EXTRA):
+    LDFLAGS += [f'-L{_glibc / "usr/lib/aarch64-linux-gnu"}']   # the package's SDL3, when the machine's own libc made the sysroot unnecessary (with the sysroot, -lSDL3 already resolves inside it)
+if DM_LINUX:
+    # The menu UI's vendor C++ (third_party/cimgui). This container ships the libstdc++ runtime
+    # without the -dev symlink (-lstdc++ fails) and without clang++: link the versioned library
+    # directly — the recorded DT_NEEDED is the same soname as -lstdc++ would give.
+    _stdcpp = '/usr/lib/aarch64-linux-gnu/libstdc++.so.6'
+    LDFLAGS += [_stdcpp] if Path(_stdcpp).is_file() else ['-lstdc++']
+if DM_LINUX and FF_LIBS: LIBS += FF_LIBS   # the movie decoder (linux/movie_ffmpeg.c)
 def link(args, name):
     # The 192 object paths under a long checkout exceed Windows' command-line limit (WinError 206).
     # Clang reads Windows-quoted arguments from a UTF-8 response file, including paths with spaces.
@@ -197,7 +329,7 @@ if a.lib:
 # as its CMake files build them: linkernsbypass inside libadrenotools and libhook_impl, the three small hooks over libhook_impl with -z global
 if a.adrenotools:
     AT = DM / 'third_party/libadrenotools'; LN = AT / 'lib/linkernsbypass'
-    ATF = [TARGET, '-O2'] + DBG + ['-fPIC', '-w', f'-I{AT / "include"}', f'-I{AT}', f'-I{LN}']
+    ATF = TARGET + ['-O2'] + DBG + ['-fPIC', '-w', f'-I{AT / "include"}', f'-I{AT}', f'-I{LN}']
     ATL = ['-fuse-ld=lld', '-shared', '-Wl,-z,max-page-size=16384', '-static-libstdc++', '-landroid', '-llog', '-ldl']
     CXX = str(bin_ / ('clang++.exe' if os.name == 'nt' else 'clang++'))
     libs = [('libadrenotools.so', [AT / 'src/driver.cpp', AT / 'src/bcenabler.cpp', LN / 'android_linker_ns.cpp', LN / 'elf_soname_patcher.cpp'], []),

@@ -63,7 +63,7 @@ class Options:
     language: str = ''                 # a code or a name (default: English)
     language_preferred: str = ''       # the language the device is set to: the pack follows it when the game has it (a wish, not a demand)
     app_name: str = ''                 # the launcher label (default: the game's name in its control data)
-    app: bool = False                  # the nx2android app's mode: no APK and no install — the pack carries the host (libdmplay.so), the drivers and the icon; the app runs the game itself
+    app: bool = False                  # the nx2android app's mode: no APK and no install — the pack carries the host (libdmhost.so), the drivers and the icon; the app runs the game itself
     install: bool = False              # install on the device after packing
     device: str = ''                   # adb serial
     replace_signer: bool = False       # uninstall an app of the same package signed with another key
@@ -1277,12 +1277,12 @@ class Port:
     def host(self):
         PROG.stage('host', step=f'NDK {self.tools["ndk"].name}')
         out = self.aw / ('host-debug' if self.o.debug else 'host')
-        # the app's mode runs the game itself: libdmplay.so (the host with the player's JNI entry) instead of the APK's libdmhost.so
+        # the app's mode runs the game itself: --play builds libdmhost.so (the host with the player's JNI entry) instead of --lib's APK-front build of the same name
         nsp.run([PY, DM / 'android/build.py', '--game', self.g.id, '--ndk', self.tools['ndk'], '--out', out,
                  '--play' if self.o.app else '--lib', '--jobs', str(self.o.jobs)] + ([] if self.o.debug else ['--release'])
                 + (['--no-lsfg'] if self.o.no_lsfg else [])
                 + (['--adrenotools'] if not prebuilt_loader() else []), self.logs / 'android_host.log', env=self.env)
-        self.so = out / ('libdmplay.so' if self.o.app else 'libdmhost.so')
+        self.so = out / 'libdmhost.so'   # --play and --lib both output libdmhost.so now; the app's loader reads that name and treats libdmplay.so as the old front's legacy file
         if not self.so.is_file(): raise BuildError(f'build.py made no {self.so}')
         ph = out / 'gen' / self.g.id / 'game_profile.h'   # the profile the host was built from, for the data pack (porter host compares it with its checkout's)
         self.profile_h = hashlib.sha256(ph.read_bytes()).hexdigest() if ph.is_file() else None
@@ -1459,14 +1459,14 @@ class Port:
                         os.fsync(dst.fileno())
                     os.replace(pending, target / name)
 
-                copy_into(self.so, 'libdmplay.so')
+                copy_into(self.so, 'libdmhost.so')
                 for lib in self.loader_libs():   # the loader's four hooks, the only managed parts beside the host
                     copy_into(lib, lib.name)
                 if self.o.vulkan_driver:   # a driver the player picked for this port loads from the same folder
                     copy_into(self.o.vulkan_driver, driver_lib_name(self.o.vulkan_driver))
                 write_marker(target / 'build.json', build_marker(getattr(self, 'profile_h', None), self.o.no_lsfg))
             else:
-                host = 'host/libdmplay.so'
+                host = 'host/libdmhost.so'
                 files[host] = self.so
                 for d in self.loader_libs(): files[f'drivers/{d.name}'] = d
                 drivers = sorted({f'drivers/{d.name}' for d in self.loader_libs()})

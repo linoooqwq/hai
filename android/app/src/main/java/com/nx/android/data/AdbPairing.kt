@@ -114,6 +114,16 @@ object AdbPairing {
         if (state !is State.Working) state = State.Idle
     }
 
+    /**
+     * The owner's own work is done (the player fixed the limit outside the app, and
+     * [PhantomFix.markFixedManually] recorded it): the pairing is over and the checklist may
+     * refresh. The state's setter is private, so this is the only way for another object to
+     * report Done.
+     */
+    fun markDone() {
+        state = State.Done
+    }
+
     private fun stopDiscovery() { discoveries.forEach { it.stop() }; discoveries = emptyList() }
 
     /**

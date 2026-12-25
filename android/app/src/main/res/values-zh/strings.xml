@@ -29,7 +29,7 @@
     <string name="community_conflict_title">替换配置？</string>
     <string name="community_conflict_text">%1$s 已有一个社区配置。要替换为下载的这份吗？</string>
     <string name="community_replace">替换</string>
-    <string name="community_base_mismatch">适配 nx2androidX %1$s</string>
+    <string name="community_base_mismatch">适配 nx2Arm %1$s</string>
     <string name="community_status_pending">待验证</string>
     <string name="community_source_user">玩家投稿</string>
     <string name="community_base">基于 %1$s</string>
@@ -233,7 +233,7 @@
     <string name="set_rerun_onboarding_hint">已完成的部分（权限、环境、keys）会被认出来，直接呈现为完成</string>
     <string name="set_run_onboarding">运行</string>
     <string name="oss_notice_title">免费开源声明</string>
-    <string name="oss_notice_body">本应用（nx2androidX）是 GPL-3.0-or-later 协议下的自由软件，源码公开在 GitHub 上。\n\n任何人都可以在遵守该协议（并附源码）的前提下转发它；从仓库下载不需要任何费用。\n\n如果你是花钱购买的，请立即联系卖家退款退货。</string>
+    <string name="oss_notice_body">本应用（nx2Arm）是 GPL-3.0-or-later 协议下的自由软件，源码公开在 GitHub 上。\n\n任何人都可以在遵守该协议（并附源码）的前提下转发它；从仓库下载不需要任何费用。\n\n如果你是花钱购买的，请立即联系卖家退款退货。</string>
     <string name="oss_notice_ok">我知道了</string>
     <string name="oss_notice_repo">查看仓库</string>
     <string name="driver_section">驱动</string>
@@ -696,7 +696,7 @@
     <string name="build_core_import_same">本机已有内容相同的配置，没动</string>
     <string name="build_core_import_failed">导入失败：%1$s</string>
     <string name="build_core_import_not_package">这不是配置档案包（修复包请走 AI 助手面板）</string>
-    <string name="build_core_base_version">适配 nx2androidX %1$s</string>
+    <string name="build_core_base_version">适配 nx2Arm %1$s</string>
     <string name="builds_core_label">构建包</string>
     <string name="lib_pack_export_pick">导出到哪个文件夹？</string>
     <string name="lib_pack_export_working">正在导出——卡上写入很慢，别拔卡</string>
@@ -849,7 +849,7 @@
     <string name="faq_title">常见问题</string>
     <string name="faq_empty">这一页的内容没读出来，重开一下 App 再看看。</string>
     <string name="app_faq">常见问题</string>
-    <string name="faq_github_name">nx2androidX · GitHub</string>
+    <string name="faq_github_name">nx2Arm · GitHub</string>
     <string name="faq_github_hint">开源仓库。解决不了的问题在这里开个 issue，把日志贴进去。</string>
     <string name="faq_github_action">问题反馈</string>
     <!-- 内置 Agent -->

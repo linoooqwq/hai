@@ -119,7 +119,7 @@ object GameConfigMigration {
 }
 
 /**
- * 一个完成的移植：数据包是唯一产物（手机线不再产出 APK），宿主程序（libdmplay.so）在包里，App 的
+ * 一个完成的移植：数据包是唯一产物（手机线不再产出 APK），宿主程序（libdmhost.so）在包里，App 的
  * 玩家把它拷进私有目录后直接运行。「已完成」以包与宿主齐备为准。
  *
  * 新格式的包（清单没有 host 字段）：运行库不在包里——它在 App 私有统一目录（runtimes/<title ID 小写>），
@@ -128,7 +128,7 @@ object GameConfigMigration {
  */
 data class Ported(
     val pack: File,        // <App>-data/
-    val host: File,        // 包内的宿主（默认 host/libdmplay.so，清单的 "host" 字段同名）；新格式的包里没有它
+    val host: File,        // 包内的宿主（默认 host/libdmhost.so，清单的 "host" 字段同名）；新格式的包里没有它
     val icon: File?,       // 包内的图标（icon.png），没有为 null
     val titleId: String,   // 清单里的 title id（存档、私有目录都按它分）
     val name: String = "", // 清单里的游戏名

@@ -56,6 +56,7 @@ object PhantomFix {
     fun markFixedManually(ctx: Context) {
         if (state is AdbPairing.State.Working) return
         prefs(ctx).edit().putBoolean("fixed", true).apply()
+        AdbPairing.markDone()
     }
 
     /** Runs a program and gives back what it printed */

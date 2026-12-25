@@ -81,7 +81,7 @@ The host's `shot <path>` line is a **no-op on Android** — `dm_gfx_shot_at` is 
 ## The headless host
 
 `nxnative/dm/android/build.py` builds three things: `dmhost` (an executable for adb shell runs: headless, no
-window), `libdmhost.so` (the app's NativeActivity) and, with `--play`, `libdmplay.so` (the app's per-game runtime).
+window), `libdmhost.so` (the app's NativeActivity) and, with `--play`, `libdmhost.so` (the app's per-game runtime).
 
 ```bash
 python3 devtools/device_cli.py python nxnative/dm/android/build.py --game <title ID> \
