@@ -386,8 +386,10 @@ class EnvCheckState @Inject constructor(
         }
         val latest = runCatching { runBlocking { UpdateChecker.latestTag(repo) }.getOrThrow() }.getOrNull()
         if (latest != null) {
-            for (n in runCatching { ProfilesDownloader.packagesOf(repo, latest) }.getOrDefault(emptyList())) {
-                val url = ProfilesPackage.assetUrl(repo, latest, n)
+            // latestTag strips the leading v (it is a version, not a tag); the release pages need the tag.
+            val latestTag = ProfilesPackage.tag(latest)
+            for (n in runCatching { ProfilesDownloader.packagesOf(repo, latestTag) }.getOrDefault(emptyList())) {
+                val url = ProfilesPackage.assetUrl(repo, latestTag, n)
                 if (!out.contains(url)) out += url
             }
         }
