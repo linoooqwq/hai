@@ -11,6 +11,7 @@ unsigned char g_vk_quirks[VQ_COUNT];
 vk_gpu g_vk_gpu;
 
 static int adreno(const vk_gpu *g) { return g->vendor == VENDOR_QUALCOMM; }   // both drivers: Qualcomm's own and Mesa's Turnip
+static int turnip(const vk_gpu *g) { return g->driver == VK_DRIVER_ID_MESA_TURNIP; }
 static int mali(const vk_gpu *g) { return g->vendor == VENDOR_ARM; }
 static int powervr(const vk_gpu *g) { return g->vendor == VENDOR_IMG; }
 
@@ -23,6 +24,11 @@ static const struct {
     // written for NieR:Automata
     {VQ_GS_SPLIT, "gs_split", "DM_VK_QUIRK_GS_SPLIT", adreno,
      "geometry-shader draws split into vertex and fragment passes: written and checked on Adreno only"},
+    // Turnip (Mesa git-2648b2059f, Adreno 750, a Redmi 23117RK66C) with Teenage Mutant Ninja Turtles: Shredder's Revenge: ~4 minutes into play the driver crashed on the
+    // present thread (SIGSEGV at +0x40 in libvulkan_freedreno.so) while the frame pacing fed it a VK_GOOGLE_display_timing entry every frame and read its past-presentations
+    // back; without the timing the game played past that point (the pacing presents as plain FIFO, and the frame generation loses the display's clock on Turnip)
+    {VQ_NO_DTIMING, "no_dtiming", "DM_VK_QUIRK_NO_DTIMING", turnip,
+     "VK_GOOGLE_display_timing entries and queries stay off: the driver crashes on the present thread with the display-timing bookkeeping, the pacing presents as plain FIFO"},
     // found on Mali (#551)
     {VQ_ZC_FLUSH, "zc_flush", "DM_VK_QUIRK_ZC_FLUSH", mali,
      "the GPU does not see CPU-cached writes to hardware buffers: each submission cleans the zero-copy pages the CPU wrote"},
